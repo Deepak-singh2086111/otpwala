@@ -649,6 +649,11 @@ img,svg{max-width:100%}
   .wa-float{right:14px;bottom:14px;padding:13px;gap:0;box-shadow:0 6px 18px rgba(37,211,102,.45)}
   .wa-float-text{display:none}
   .wa-float svg{width:24px;height:24px}
+  /* On auth pages the Help button sits in the flow below the links so it never covers them */
+  .auth-body .auth-shell{padding-bottom:8px}
+  .auth-body .wa-float{position:static;right:auto;bottom:auto;margin:0 auto 24px;padding:11px 16px;gap:8px;box-shadow:0 6px 18px rgba(37,211,102,.35)}
+  .auth-body .wa-float-text{display:inline}
+  .auth-body .wa-float svg{width:22px;height:22px}
   .recharge-amt{font-size:26px}
   .admin-table-wrap{max-width:100%}
 }
