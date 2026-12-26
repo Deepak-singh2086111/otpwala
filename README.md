@@ -1,4 +1,4 @@
-# OTP Wala - virtual number site ("code part 1" PDF)
+# SastaNumber - virtual number site ("code part 1" PDF)
 
 This folder holds the code exactly as described in the PDF
 "Virtual number site - code part 1.pdf", with all parts joined:

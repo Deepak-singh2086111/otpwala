@@ -100,7 +100,7 @@ const page = (req, title, body, opts = {}) => {
 <html lang="en"><head>${head}
 </head><body class="auth-body">
 <div class="auth-wrap">
-<a href="/" class="auth-logo"><span class="auth-logo-icon">${BOLT_SVG}</span><span class="auth-logo-text">OTP Wala</span></a>
+<a href="/" class="auth-logo"><span class="auth-logo-icon">${BOLT_SVG}</span><span class="auth-logo-text">SastaNumber</span></a>
 ${body}
 <p class="auth-back"><a href="/">← Back to Homepage</a></p>
 </div>
@@ -130,7 +130,7 @@ ${WA_FLOAT}
 </head><body>
 <header class="admin-bar">
 <div class="admin-bar-in">
-<a class="admin-brand" href="${esc(process.env.ADMIN_PATH)}"><span class="brand-icon">${BOLT_SVG}</span><span>OTP Wala Admin</span></a>
+<a class="admin-brand" href="${esc(process.env.ADMIN_PATH)}"><span class="brand-icon">${BOLT_SVG}</span><span>SastaNumber Admin</span></a>
 <nav class="admin-nav" aria-label="Admin menu">
 <a class="admin-nav-link${adminActive === 'payments' ? ' is-active' : ''}" href="${esc(process.env.ADMIN_PATH)}">Pending payments</a>
 <a class="admin-nav-link${adminActive === 'customers' ? ' is-active' : ''}" href="/admin/customers">Customers</a>
@@ -148,7 +148,7 @@ ${WA_FLOAT}
 <html lang="en"><head>${head}
 </head><body>
 <header class="topbar"><div class="nav">
-<a class="brand" href="/"><span class="brand-icon">${BOLT_SVG}</span><span class="brand-name">OTP Wala</span></a>
+<a class="brand" href="/"><span class="brand-icon">${BOLT_SVG}</span><span class="brand-name">SastaNumber</span></a>
 <nav class="nav-actions">${actions}</nav>
 </div></header>
 <main class="wrap">${body}</main>
@@ -430,7 +430,7 @@ ${field('Confirm Password', ICON_LOCK, '<input name="password2" type="password" 
 
 const loginForm = `<section class="auth-card">
 <h1 class="auth-title">Welcome back</h1>
-<p class="auth-sub">Login to your OTP Wala account</p>
+<p class="auth-sub">Login to your SastaNumber account</p>
 <form method="post" action="/login" class="form">
 ${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
 ${field('Password', ICON_LOCK, '<input name="password" type="password" placeholder="Enter your password" autocomplete="current-password" required>')}
@@ -610,7 +610,7 @@ app.get('/', needLogin, async (req, res) => {
     notice: cRes.notice || cRes.error || '',
     wantCountry: String(req.query.country || '')
   }).replace(/</g, '\\u003c');
-  res.send(page(req, 'OTP Wala - Buy number', `<section class="card search-card">
+  res.send(page(req, 'SastaNumber - Buy number', `<section class="card search-card">
 <div class="search-wrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
 <input id="search" class="input search-input" type="search" placeholder="Search app or country" autocomplete="off"></div>
 </section>
@@ -1366,7 +1366,7 @@ ${appLogoChip(sm, 'order-app-icon')}
 </div>
 </article>`;
   }).join('');
-  res.send(page(req, 'OTP Wala - My orders', `<div class="orders-head"><h2>My orders</h2><span class="muted">${rows.length ? rows.length + (rows.length === 1 ? ' order' : ' orders') : ''}</span></div>
+  res.send(page(req, 'SastaNumber - My orders', `<div class="orders-head"><h2>My orders</h2><span class="muted">${rows.length ? rows.length + (rows.length === 1 ? ' order' : ' orders') : ''}</span></div>
 ${rows.length ? '<div class="orders-list">' + list + '</div>' : `<section class="card admin-empty"><h3>No orders yet.</h3><p class="muted">Buy a number from the home page. Your orders will show here with the app name and icon.</p><a class="btn btn-primary btn-block" href="/">Buy a number</a></section>`}
 <a class="btn btn-outline btn-block admin-shop-link" href="/">Back to home</a>
 <script>
@@ -1453,7 +1453,7 @@ app.get('/wallet', needLogin, (req, res) => {
   const spendHtml = orders.length
     ? '<div class="wallet-hist-list">' + orders.map(walletSpendRow).join('') + '</div>'
     : '<p class="muted">No spending yet.</p>';
-  res.send(page(req, 'OTP Wala - Wallet', `<section class="card wallet-bal-card">
+  res.send(page(req, 'SastaNumber - Wallet', `<section class="card wallet-bal-card">
 <div class="wallet-bal-label">Wallet balance</div>
 <div class="wallet-bal">Rs ${Number(u.balance).toFixed(2)}</div>
 <div class="wallet-bal-line"><span>Total added: <b>Rs ${Number(totalAdded).toFixed(2)}</b></span><span>Total spent: <b>Rs ${Number(totalSpent).toFixed(2)}</b></span></div>
@@ -1580,7 +1580,7 @@ app.post('/deposit', needLogin, (req, res) => {
   const amount = Number(req.body.amount);
   const utr = String(req.body.utr || '').trim();
   const shot = String(req.body.screenshot || '');
-  const back = (m, isErr) => res.send(page(req, 'OTP Wala', `<section class="card auth-card"><h2>Wallet</h2><p class="${isErr ? 'err' : 'ok'}">${esc(m)}</p><a class="btn btn-outline btn-block" href="/wallet">Back</a></section>`));
+  const back = (m, isErr) => res.send(page(req, 'SastaNumber', `<section class="card auth-card"><h2>Wallet</h2><p class="${isErr ? 'err' : 'ok'}">${esc(m)}</p><a class="btn btn-outline btn-block" href="/wallet">Back</a></section>`));
   if (!(amount >= 10)) return back('Check the amount and transaction ID.', true);
   if (!/^\d{8,12}$/.test(utr)) return back('Enter a valid UTR number (8 to 12 digits, numbers only).', true);
   // Accept any image type: jpg, jpeg, png, webp, heic, gif, bmp and more
@@ -1617,7 +1617,7 @@ const needAdmin = (req, res, next) => req.session.isAdmin ? next() : res.redirec
 // Friendly admin entry: only ever shows the password box, then lands on the real panel
 app.get('/admin', (req, res) => {
   if (req.session.isAdmin) return res.redirect(ADMIN);
-  res.send(page(req, 'OTP Wala Admin', `<section class="card auth-card"><h2>Admin login</h2>
+  res.send(page(req, 'SastaNumber Admin', `<section class="card auth-card"><h2>Admin login</h2>
 <p class="muted">Enter the admin password to open pending payments.</p>
 <form method="post" action="/admin" class="form">
 <input class="input" name="password" type="password" placeholder="Admin password" autocomplete="current-password" required><button class="btn btn-primary btn-block">Open</button></form>
@@ -1661,7 +1661,7 @@ ${actionsHtml}</article>`;
 }
 
 app.get(ADMIN, (req, res) => {
-  if (!req.session.isAdmin) return res.send(page(req, 'OTP Wala Admin - Login', `<section class="card auth-card"><h2>Admin login</h2>
+  if (!req.session.isAdmin) return res.send(page(req, 'SastaNumber Admin - Login', `<section class="card auth-card"><h2>Admin login</h2>
 <p class="muted">Enter the admin password to open pending payments.</p>
 <form method="post" action="${ADMIN}" class="form">
 <input class="input" name="password" type="password" placeholder="Admin password" autocomplete="current-password" required><button class="btn btn-primary btn-block">Open</button></form></section>`, { admin: true }));
@@ -1681,7 +1681,7 @@ app.get(ADMIN, (req, res) => {
     soldMonth: db.prepare('SELECT COUNT(*) c FROM orders WHERE created_at >= ? AND refunded = 0').get(monthStart).c
   };
   const onlineCheck = now - 5 * 60 * 1000;
-  res.send(page(req, 'OTP Wala Admin', `${req.query.pwreset === '1' ? '<section class="card admin-summary"><p class="ok">Password updated. The old password no longer works. Tell the user the new password on WhatsApp.</p></section>' : req.query.pwreset === 'short' ? '<section class="card admin-summary"><p class="err">Password must be at least 8 characters. Please try again.</p></section>' : ''}
+  res.send(page(req, 'SastaNumber Admin', `${req.query.pwreset === '1' ? '<section class="card admin-summary"><p class="ok">Password updated. The old password no longer works. Tell the user the new password on WhatsApp.</p></section>' : req.query.pwreset === 'short' ? '<section class="card admin-summary"><p class="err">Password must be at least 8 characters. Please try again.</p></section>' : ''}
 <section class="admin-stats">
 <div class="admin-stat"><span class="admin-stat-num">${stats.users}</span><span class="admin-stat-label">Total users</span></div>
 <div class="admin-stat"><span class="admin-stat-num">${stats.buyersToday}</span><span class="admin-stat-label">Bought today</span></div>
@@ -1857,7 +1857,7 @@ app.get('/admin/customers', needAdmin, (req, res) => {
 <td><a class="btn btn-outline btn-sm cust-view" href="/admin/customers/${u.id}">View</a></td>
 </tr>`;
   }).join('');
-  res.send(page(req, 'OTP Wala Admin - Customers', `<section class="card admin-summary">
+  res.send(page(req, 'SastaNumber Admin - Customers', `<section class="card admin-summary">
 <div class="admin-head"><h2>Customers</h2><span class="admin-count">${totalUsers} total · ${onlineNow} online</span></div>
 <p class="admin-note">Total customers: <b>${totalUsers}</b> · Online now (last 5 minutes): <b>${onlineNow}</b>${q ? ` · Search: <b>${esc(q)}</b> (${users.length} found)` : ''}</p>
 <form method="get" action="/admin/customers" class="cust-search">
@@ -1878,7 +1878,7 @@ ${users.length ? `<div class="admin-table-wrap"><table class="cust-table">
 // One customer: wallet, orders, deposits and adjustments
 app.get('/admin/customers/:id', needAdmin, (req, res) => {
   const u = db.prepare('SELECT id, name, email, balance, last_seen, created_at FROM users WHERE id = ?').get(req.params.id);
-  if (!u) return res.send(page(req, 'OTP Wala Admin - Customer', `<section class="card admin-empty"><h3>Customer not found.</h3><a class="btn btn-outline btn-block" href="/admin/customers">← Back to customers</a></section>`, { admin: true, adminActive: 'customers' }));
+  if (!u) return res.send(page(req, 'SastaNumber Admin - Customer', `<section class="card admin-empty"><h3>Customer not found.</h3><a class="btn btn-outline btn-block" href="/admin/customers">← Back to customers</a></section>`, { admin: true, adminActive: 'customers' }));
   const now = Date.now();
   const online = u.last_seen >= now - 5 * 60 * 1000;
   const orders = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(u.id);
@@ -1907,7 +1907,7 @@ app.get('/admin/customers/:id', needAdmin, (req, res) => {
   }).join('') + '</div>' : '<p class="muted">No orders yet.</p>';
   const depHtml = deposits.length ? '<div class="wallet-hist-list">' + deposits.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>' : '<p class="muted">No deposits yet.</p>';
   const adjHtml = adjustments.length ? '<div class="wallet-hist-list">' + adjustments.map(walletAdjRow).join('') + '</div>' : '<p class="muted">No wallet adjustments yet.</p>';
-  res.send(page(req, 'OTP Wala Admin - ' + u.name, `<section class="card admin-summary">
+  res.send(page(req, 'SastaNumber Admin - ' + u.name, `<section class="card admin-summary">
 <div class="admin-head"><h2>${esc(u.name)} <span class="cust-badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></h2><span class="admin-count">Customer #${u.id}</span></div>
 <p class="admin-note"><b>Email:</b> ${esc(u.email)} · <b>Joined:</b> ${esc(depositDate(u.created_at))} · <b>Last seen:</b> ${esc(seenDate(u.last_seen))}</p>
 </section>

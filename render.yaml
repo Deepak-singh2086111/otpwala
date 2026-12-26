@@ -1,12 +1,12 @@
 services:
   - type: web
-    name: otp-wala
+    name: sastanumber
     runtime: docker
     dockerfilePath: ./Dockerfile
     plan: starter
     healthCheckPath: /login
     disk:
-      name: otp-data
+      name: sastanumber-data
       mountPath: /data
       sizeGB: 1
     envVars:

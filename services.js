@@ -1,4 +1,4 @@
-// Built-in service list for OTP Wala.
+// Built-in service list for SastaNumber.
 // Used when SASTASMS_API_KEY is not set, and as the "popular" list when it is set.
 // Codes match the SastaSMS getServicesList codes. Icons are simple emoji / letters.
 const SERVICES = [

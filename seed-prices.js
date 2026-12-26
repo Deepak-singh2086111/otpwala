@@ -25,7 +25,7 @@ const db = require('./db');
 const { SERVICES } = require('./services');
 
 const BASE = 'https://sastasms.pro/api';
-const HEADERS = { 'User-Agent': 'Mozilla/5.0 (OTP Wala price seed)' };
+const HEADERS = { 'User-Agent': 'Mozilla/5.0 (SastaNumber price seed)' };
 
 async function getJson(url) {
   const r = await fetch(url, { headers: HEADERS, timeout: 60000 });

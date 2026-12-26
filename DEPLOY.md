@@ -1,4 +1,4 @@
-# OTP Wala - permanent deploy (Node + SQLite, always on)
+# SastaNumber - permanent deploy (Node + SQLite, always on)
 
 The quick cloudflared link is temporary. It stops when the sandbox stops.
 To keep the site open 24/7, use a Node host with a persistent disk.
@@ -18,7 +18,7 @@ plan ($7/month) plus a 1 GB disk ($0.25/month). One service only, always on.
    commit `.env` or `site.db`; both are in `.gitignore`.
 2. Make a Render account at https://render.com and connect GitHub.
 3. In Render: **New > Blueprint**, pick the repository.
-   Render reads `render.yaml` and creates the service `otp-wala` with a
+   Render reads `render.yaml` and creates the service `sastanumber` with a
    1 GB disk at `/data` and `DB_PATH=/data/site.db`.
 4. Render asks for these environment variables (values come from the
    owner's `.env`, never from chat):
@@ -29,13 +29,13 @@ plan ($7/month) plus a 1 GB disk ($0.25/month). One service only, always on.
    - `UPI_ID` - the UPI ID
    - `UPI_NAME` - the UPI name
 5. Click **Apply**. Wait for the first deploy. The public URL looks like
-   `https://otp-wala.onrender.com`.
+   `https://sastanumber.onrender.com`.
 6. Open the Render **Shell** tab and fill the database on the disk:
    - `node seed-prices.js` - fills `country_prices` with the price list.
    - To move the current accounts, deposits and prices, upload the current
      `site.db` to `/data/site.db` instead (Render Shell: Files > Upload,
      or from the owner's computer), then restart the service.
-7. Check `https://otp-wala.onrender.com/login` and `/qr.png`.
+7. Check `https://sastanumber.onrender.com/login` and `/qr.png`.
 
 `PORT` is set by Render itself. The app uses `process.env.PORT` and binds
 `0.0.0.0`.
@@ -58,11 +58,11 @@ plan ($7/month) plus a 1 GB disk ($0.25/month). One service only, always on.
 1. Take a small Linux VPS (for example Hetzner, DigitalOcean, Contabo).
 2. Install Node 20, then:
    ```
-   git clone <repo> otp-wala && cd otp-wala
+   git clone <repo> sastanumber && cd sastanumber
    npm ci --omit=dev
    cp .env.example .env      # fill in the real values
    npm install -g pm2
-   pm2 start server.js --name otp-wala
+   pm2 start server.js --name sastanumber
    pm2 save && pm2 startup
    ```
 3. Put Nginx or Caddy in front for HTTPS on port 443 and proxy to
@@ -72,9 +72,9 @@ plan ($7/month) plus a 1 GB disk ($0.25/month). One service only, always on.
 ## Docker (any host)
 
 ```
-docker build -t otp-wala .
-docker run -d --name otp-wala -p 3000:3000 \
-  -v otp-data:/data -e DB_PATH=/data/site.db --env-file .env otp-wala
+docker build -t sastanumber .
+docker run -d --name sastanumber -p 3000:3000 \
+  -v sastanumber-data:/data -e DB_PATH=/data/site.db --env-file .env sastanumber
 ```
 
 ## Notes
