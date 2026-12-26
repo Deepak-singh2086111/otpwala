@@ -142,6 +142,18 @@ const BOLT_SVG = `<svg width="18" height="18" viewBox="0 0 32 32" fill="none" xm
 // Floating customer care button: opens WhatsApp chat on every page
 const WA_FLOAT = `<a class="wa-float" href="https://wa.me/6285710786092" target="_blank" rel="noopener" aria-label="Customer care on WhatsApp" title="Customer care on WhatsApp"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38c1.45.79 3.08 1.21 4.79 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.8 14.03c-.24.68-1.4 1.3-1.93 1.35-.53.05-1.02.24-3.43-.71-2.9-1.14-4.75-4.12-4.9-4.31-.14-.19-1.17-1.56-1.17-2.97 0-1.41.74-2.11 1-2.4.26-.29.57-.36.76-.36.19 0 .38 0 .55.01.18.01.41-.07.64.49.24.56.81 1.97.88 2.12.07.14.12.31.02.5-.1.19-.14.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.29-.12.57.17.28.75 1.24 1.61 2 1.1.98 2.03 1.28 2.32 1.42.29.14.46.12.63-.07.17-.19.73-.85.93-1.14.19-.29.38-.24.64-.14.26.1 1.66.78 1.94.92.29.14.48.21.55.33.07.12.07.68-.17 1.36z"/></svg><span class="wa-float-text">Help</span></a>`;
 
+// Terms and disclaimer text. Shown on the signup form and on /terms, and in the footer of every page.
+const TERMS_DISCLAIMER = 'ज़रूरी सूचना: सस्ता नंबर के वर्चुअल नंबर सिर्फ़ वैध इस्तेमाल के लिए हैं, जैसे अपनी निजी जानकारी बचाना, ऐप की टेस्टिंग और सामान्य सेवाओं में साइन अप करना। इन नंबरों का इस्तेमाल धोखाधड़ी, ठगी, किसी को परेशान करने या किसी भी गैरकानूनी काम के लिए करना सख़्त मना है। ऐसा पाए जाने पर खाता बिना सूचना बंद कर दिया जाएगा और वॉलेट की रकम वापस नहीं होगी। नंबर पर आने वाले संदेशों और उनके इस्तेमाल की ज़िम्मेदारी पूरी तरह उपयोगकर्ता की है।';
+const TERMS_REFUND = 'रिफ़ंड नियम: नंबर लेने के बाद पाँच मिनट तक कैंसल नहीं हो सकता। पाँच मिनट के बाद अगर ओटीपी नहीं आया, तभी कैंसल करके रकम वापस मिलेगी। ओटीपी आ जाने के बाद कोई रिफ़ंड नहीं मिलेगा। नंबर बीस मिनट तक चालू रहता है।';
+const TERMS_CHECK_LINE = 'मैं नियम और शर्तें मानता हूँ और वर्चुअल नंबर का इस्तेमाल सिर्फ़ वैध काम के लिए करूँगा।';
+const SITE_FOOTER = `<footer class="site-footer">
+<div class="site-footer-in">
+<p>${TERMS_DISCLAIMER}</p>
+<p>${TERMS_REFUND}</p>
+<p class="site-footer-links"><a href="/terms">नियम और शर्तें</a></p>
+</div>
+</footer>`;
+
 const page = (req, title, body, opts = {}) => {
   const s = (req && req.session) || {};
   const head = `<meta charset="utf-8">
@@ -161,6 +173,7 @@ const page = (req, title, body, opts = {}) => {
 ${body}
 <p class="auth-back"><a href="/">← Back to Homepage</a></p>
 </div>
+${SITE_FOOTER}
 ${WA_FLOAT}
 </body></html>`;
   }
@@ -209,6 +222,7 @@ ${WA_FLOAT}
 <nav class="nav-actions">${actions}</nav>
 </div></header>
 <main class="wrap">${body}</main>
+${SITE_FOOTER}
 ${WA_FLOAT}
 </body></html>`;
 };
@@ -480,8 +494,17 @@ ${field('Full Name', ICON_USER, '<input name="name" placeholder="Your full name"
 ${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
 ${field('Password', ICON_LOCK, '<input name="password" type="password" placeholder="Password (8+ characters)" autocomplete="new-password" required minlength="8">')}
 ${field('Confirm Password', ICON_LOCK, '<input name="password2" type="password" placeholder="Type password again" autocomplete="new-password" required minlength="8">')}
-<button class="btn btn-primary btn-block">Create account</button>
+<label class="terms-check"><input type="checkbox" name="terms" id="terms-check" value="1" required><span>${TERMS_CHECK_LINE} <a href="/terms" target="_blank" rel="noopener" onclick="event.stopPropagation()">नियम और शर्तें</a></span></label>
+<button class="btn btn-primary btn-block" id="signup-btn" disabled>Create account</button>
 </form>
+<script>
+(function(){
+  var c = document.getElementById('terms-check'), b = document.getElementById('signup-btn');
+  if (!c || !b) return;
+  function sync(){ b.disabled = !c.checked; b.classList.toggle('btn-disabled', !c.checked); }
+  c.addEventListener('change', sync); sync();
+})();
+</script>
 <p class="alt">Already have an account? <a href="/login">Log in here</a></p>
 </section>`;
 
@@ -501,16 +524,26 @@ app.get('/signup', (req, res) => {
   res.send(authPage(req, 'Sign up', signupForm));
 });
 
+app.get('/terms', (req, res) => {
+  res.send(page(req, 'SastaNumber - Terms and Conditions', `<section class="card terms-card">
+<h1 class="auth-title">नियम और शर्तें</h1>
+<p>${TERMS_DISCLAIMER}</p>
+<p>${TERMS_REFUND}</p>
+</section>`));
+});
+
 app.post('/signup', authLimiter, (req, res) => {
   const { name, email, password, password2 } = req.body;
   const fail = msg => res.send(authPage(req, 'Sign up', `<section class="auth-card"><h1 class="auth-title">Create account</h1><p class="err">${esc(msg)}</p><a class="btn btn-outline btn-block" href="/signup">Back</a></section>`));
+  const termsOk = req.body.terms === '1' || req.body.terms === 'on' || req.body.terms === 'true';
+  if (!termsOk) return fail('Please accept the Terms and Conditions to create an account.');
   if (!name || !email || !password) return fail('Please fill everything.');
   if (password.length < 8) return fail('Password must be at least 8 characters.');
   if (password !== password2) return fail('The two passwords do not match.');
   const mail = email.trim().toLowerCase();
   if (db.prepare('SELECT id FROM users WHERE email = ?').get(mail)) return fail('This email already has an account.');
   const hash = bcrypt.hashSync(password, 12);
-  const info = db.prepare('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)').run(name.trim(), mail, hash);
+  const info = db.prepare('INSERT INTO users (name, email, password_hash, terms_accepted_at) VALUES (?, ?, ?, ?)').run(name.trim(), mail, hash, new Date().toISOString());
   req.session.userId = info.lastInsertRowid;
   res.redirect('/');
 });

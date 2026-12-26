@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   balance REAL NOT NULL DEFAULT 0,
   last_seen INTEGER NOT NULL DEFAULT 0,
+  terms_accepted_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -150,6 +151,11 @@ if (!depCols.some(c => c.name === 'screenshot')) {
 const userCols = db.prepare('PRAGMA table_info(users)').all();
 if (!userCols.some(c => c.name === 'last_seen')) {
   db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
+}
+
+// Older site.db files have no terms_accepted_at column for users. Add it.
+if (!userCols.some(c => c.name === 'terms_accepted_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT');
 }
 
 module.exports = db;
