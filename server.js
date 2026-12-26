@@ -865,6 +865,7 @@ app.get('/', needLogin, async (req, res) => {
       .then(function(r){ return r.json(); })
       .then(function(d){
         if (d.orderId) { window.location.href = '/order/' + d.orderId; return; }
+        if (d.lowBalance) { window.location.href = '/wallet?lowbal=1'; return; }
         buyingCode = null; renderCountries();
         setAlert(d.error || 'This number is out of stock at this time.', true);
       })
@@ -975,7 +976,7 @@ app.post('/buy', needLogin, async (req, res) => {
   const user = db.prepare('SELECT balance FROM users WHERE id = ?').get(uid);
   if (user.balance < price) {
     console.log('[buy] user ' + uid + ' ' + service + '/' + country + ' refused: low balance ' + user.balance + ' < ' + price);
-    return res.json({ error: 'Not enough balance. Please add money to your wallet.' });
+    return res.json({ error: 'Balance is low. Please add money to your wallet.', lowBalance: true });
   }
 
   // Never sell at a loss: supplier price must be below the price we charge
@@ -1528,18 +1529,18 @@ app.get('/wallet', needLogin, async (req, res) => {
     try { qr = await QRCode.toDataURL(activeUpi.upi_link, { width: 260, margin: 1 }); } catch (e) {}
     activeUpiJson = JSON.stringify({ sessionId: activeUpi.session_id, amount: activeUpi.amount, baseAmount: activeUpi.base_amount, upiLink: activeUpi.upi_link, expiresAt: activeUpi.expires_at, qr }).replace(/</g, '\\u003c');
   }
-  res.send(page(req, 'SastaNumber - Wallet', `<section class="card wallet-bal-card">
+  res.send(page(req, 'SastaNumber - Wallet', `${req.query.lowbal === '1' ? '<section class="card"><p class="err">Balance is low. Please add money to your wallet.</p></section>' : ''}<section class="card wallet-bal-card">
 <div class="wallet-bal-label">Wallet balance</div>
 <div class="wallet-bal" id="wallet-bal">Rs ${Number(u.balance).toFixed(2)}</div>
 <div class="wallet-bal-line"><span>Total added: <b>Rs ${Number(totalAdded).toFixed(2)}</b></span><span>Total spent: <b>Rs ${Number(totalSpent).toFixed(2)}</b></span></div>
 </section>
 
 <section class="card" id="upi-recharge">
-<h2>Instant UPI recharge (Rs 10 to Rs 150)</h2>
+<h2>Instant UPI recharge (Rs 10 to Rs 2000)</h2>
 <p class="muted">Choose an amount. This page creates a payment ID (FAM_...) and a special amount with paise, for example Rs 100.37. Pay that exact amount within 5 minutes. The wallet is credited automatically when the payment is found.</p>
 <div class="form">
-<label class="field-label" for="rc-amount">Amount (Rs 10 to Rs 150)</label>
-<input class="input" id="rc-amount" type="number" min="10" max="150" step="1" value="100" inputmode="numeric">
+<label class="field-label" for="rc-amount">Amount (Rs 10 to Rs 2000)</label>
+<input class="input" id="rc-amount" type="number" min="10" max="2000" step="1" value="100" inputmode="numeric">
 <button class="btn btn-primary btn-block" id="rc-pay" type="button">Pay with UPI</button>
 </div>
 <div id="rc-err" class="err" hidden></div>
@@ -1653,7 +1654,7 @@ ${rechargeHtml}
 </section>
 <script>
 (function(){
-  var MINA = 10, MAXA = 150;
+  var MINA = 10, MAXA = 2000;
   var payBtn = document.getElementById('rc-pay'), amountIn = document.getElementById('rc-amount');
   var panel = document.getElementById('rc-panel'), err = document.getElementById('rc-err');
   var amtEl = document.getElementById('rc-amt'), qrEl = document.getElementById('rc-qr'), sidEl = document.getElementById('rc-sid');
@@ -1715,7 +1716,7 @@ ${rechargeHtml}
   if (payBtn) payBtn.addEventListener('click', function(){
     say('');
     var a = Number(amountIn.value);
-    if (!(a >= MINA && a <= MAXA)) { say('Enter an amount from Rs 10 to Rs 150.'); return; }
+    if (!(a >= MINA && a <= MAXA)) { say('Enter an amount from Rs 10 to Rs 2000.'); return; }
     payBtn.disabled = true;
     fetch('/api/recharge/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ amount: a }) })
       .then(function(r){ return r.json(); })
@@ -1805,12 +1806,12 @@ function sameSecret(a, b) {
   try { return crypto.timingSafeEqual(x, y); } catch (e) { return false; }
 }
 
-// Start a recharge session: Rs 10 to Rs 150. The gateway adds unique paise and
+// Start a recharge session: Rs 10 to Rs 2000. The gateway adds unique paise and
 // a FAM_XXXXXXXX payment id, and the session ends after 5 minutes.
 app.post('/api/recharge/create', rechargeLimiter, needApiLogin, async (req, res) => {
   const amount = Number(req.body && req.body.amount);
   if (!Number.isFinite(amount) || amount < gateway.MIN_AMOUNT || amount > gateway.MAX_AMOUNT) {
-    return res.status(400).json({ ok: false, error: 'Amount must be Rs 10 to Rs 150.' });
+    return res.status(400).json({ ok: false, error: 'Amount must be Rs 10 to Rs 2000.' });
   }
   try {
     const s = gateway.createSession(req.session.userId, amount);
