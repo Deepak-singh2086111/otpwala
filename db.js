@@ -1,0 +1,121 @@
+const Database = require('better-sqlite3');
+const path = require('path');
+const fs = require('fs');
+
+// On a host with a persistent disk, set DB_PATH (for example /data/site.db).
+// If DB_PATH is not set, the database stays at ./site.db next to this file.
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, 'site.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+const db = new Database(DB_PATH);
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  email TEXT NOT NULL UNIQUE,
+  password_hash TEXT NOT NULL,
+  balance REAL NOT NULL DEFAULT 0,
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  activation_id TEXT NOT NULL,
+  service TEXT NOT NULL,
+  country TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  price REAL NOT NULL,
+  cost REAL NOT NULL,
+  status TEXT NOT NULL DEFAULT 'waiting',
+  code TEXT,
+  created_at INTEGER NOT NULL,
+  refunded INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS country_prices (
+  country TEXT NOT NULL,
+  service TEXT NOT NULL DEFAULT '',
+  price REAL NOT NULL,
+  PRIMARY KEY (country, service)
+);
+
+CREATE TABLE IF NOT EXISTS deposits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  utr TEXT NOT NULL UNIQUE,
+  screenshot TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS service_min_prices (
+  code TEXT PRIMARY KEY,
+  price REAL NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS wallet_adjustments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  amount REAL NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  sid TEXT PRIMARY KEY,
+  data TEXT NOT NULL,
+  expires INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS password_resets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  email TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  done_at TEXT
+);
+
+INSERT OR IGNORE INTO settings (key, value) VALUES ('default_commission_percent', '150');
+`);
+
+// Older site.db files have country_prices (country PRIMARY KEY, price).
+// Add the service column so a price can be set per service ('' = all services).
+const cpCols = db.prepare('PRAGMA table_info(country_prices)').all();
+if (!cpCols.some(c => c.name === 'service')) {
+  db.exec(`
+    ALTER TABLE country_prices RENAME TO country_prices_old;
+    CREATE TABLE country_prices (
+      country TEXT NOT NULL,
+      service TEXT NOT NULL DEFAULT '',
+      price REAL NOT NULL,
+      PRIMARY KEY (country, service)
+    );
+    INSERT OR IGNORE INTO country_prices (country, service, price)
+      SELECT country, '', price FROM country_prices_old;
+    DROP TABLE country_prices_old;
+  `);
+}
+
+// Older site.db files have no screenshot column for deposits. Add it.
+const depCols = db.prepare('PRAGMA table_info(deposits)').all();
+if (!depCols.some(c => c.name === 'screenshot')) {
+  db.exec("ALTER TABLE deposits ADD COLUMN screenshot TEXT NOT NULL DEFAULT ''");
+}
+
+// Older site.db files have no last_seen column for users. Add it.
+const userCols = db.prepare('PRAGMA table_info(users)').all();
+if (!userCols.some(c => c.name === 'last_seen')) {
+  db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
+}
+
+module.exports = db;

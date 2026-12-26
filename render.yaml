@@ -1,0 +1,26 @@
+services:
+  - type: web
+    name: otp-wala
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /login
+    disk:
+      name: otp-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: DB_PATH
+        value: /data/site.db
+      - key: SESSION_SECRET
+        sync: false
+      - key: ADMIN_PATH
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SASTASMS_API_KEY
+        sync: false
+      - key: UPI_ID
+        sync: false
+      - key: UPI_NAME
+        sync: false

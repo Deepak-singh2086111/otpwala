@@ -1,0 +1,8 @@
+.env
+site.db
+site.db-*
+node_modules/
+uploads/
+shots/
+server.log
+test-*.sh

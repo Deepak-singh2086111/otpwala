@@ -1,0 +1,1957 @@
+require('dotenv').config();
+const express = require('express');
+const session = require('express-session');
+const rateLimit = require('express-rate-limit');
+const bcrypt = require('bcryptjs');
+const db = require('./db');
+const sasta = require('./sasta');
+const COUNTRY_META = require('./countries');
+const { SERVICES } = require('./services');
+const fs = require('fs');
+const path = require('path');
+
+const app = express();
+// Behind Cloudflare / the host proxy: count rate limits per real visitor
+app.set('trust proxy', 1);
+
+// Payment screenshots are saved here (set UPLOAD_DIR on a host with a disk)
+const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
+
+// Big limit: screenshots are usually compressed in the browser, but any size must work
+app.use(express.urlencoded({ extended: false, limit: '40mb' }));
+app.use(express.static('public'));
+// Sessions are saved in SQLite, so a login survives server restarts.
+const COOKIE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+class SqliteSessionStore extends session.Store {
+  constructor() {
+    super();
+    this.stGet = db.prepare('SELECT data, expires FROM sessions WHERE sid = ?');
+    this.stSet = db.prepare('INSERT INTO sessions (sid, data, expires) VALUES (?,?,?) ON CONFLICT(sid) DO UPDATE SET data=excluded.data, expires=excluded.expires');
+    this.stDel = db.prepare('DELETE FROM sessions WHERE sid = ?');
+    this.stTouch = db.prepare('UPDATE sessions SET expires = ? WHERE sid = ?');
+  }
+  get(sid, cb) {
+    try {
+      const row = this.stGet.get(sid);
+      if (!row) return cb(null, null);
+      if (row.expires <= Date.now()) { this.stDel.run(sid); return cb(null, null); }
+      const s = JSON.parse(row.data);
+      if (s && s.cookie && s.cookie.expires) s.cookie.expires = new Date(s.cookie.expires);
+      cb(null, s);
+    } catch (e) { cb(e); }
+  }
+  set(sid, sess, cb) {
+    try {
+      const exp = sess && sess.cookie && sess.cookie.expires ? new Date(sess.cookie.expires).getTime() : Date.now() + COOKIE_MS;
+      this.stSet.run(sid, JSON.stringify(sess), exp);
+      cb && cb(null);
+    } catch (e) { cb && cb(e); }
+  }
+  destroy(sid, cb) {
+    try { this.stDel.run(sid); cb && cb(null); } catch (e) { cb && cb(e); }
+  }
+  touch(sid, sess, cb) {
+    try {
+      const exp = sess && sess.cookie && sess.cookie.expires ? new Date(sess.cookie.expires).getTime() : Date.now() + COOKIE_MS;
+      this.stTouch.run(exp, sid);
+      cb && cb(null);
+    } catch (e) { cb && cb(e); }
+  }
+}
+app.use(session({
+  store: new SqliteSessionStore(),
+  secret: process.env.SESSION_SECRET,
+  resave: false,
+  saveUninitialized: false,
+  rolling: true,
+  cookie: { httpOnly: true, sameSite: 'lax', secure: 'auto', maxAge: COOKIE_MS }
+}));
+// Remove expired sessions now and then
+setInterval(() => { try { db.prepare('DELETE FROM sessions WHERE expires < ?').run(Date.now()); } catch (e) {} }, 60 * 60 * 1000).unref();
+
+// Remember the last visit of each user for the "online now" number on admin
+app.use((req, res, next) => {
+  if (req.session && req.session.userId) {
+    try { db.prepare('UPDATE users SET last_seen = ? WHERE id = ?').run(Date.now(), req.session.userId); } catch (e) {}
+  }
+  next();
+});
+
+// Too many tries from one address: wait 15 minutes
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10 });
+
+const BOLT_SVG = `<svg width="18" height="18" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="19,2 10,14 17,14 13,30 24,16 16,16" fill="#ffffff"/><circle cx="23" cy="6" r="4" fill="#fbbf24"/></svg>`;
+
+// Floating customer care button: opens WhatsApp chat on every page
+const WA_FLOAT = `<a class="wa-float" href="https://wa.me/6285710786092" target="_blank" rel="noopener" aria-label="Customer care on WhatsApp" title="Customer care on WhatsApp"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38c1.45.79 3.08 1.21 4.79 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.8 14.03c-.24.68-1.4 1.3-1.93 1.35-.53.05-1.02.24-3.43-.71-2.9-1.14-4.75-4.12-4.9-4.31-.14-.19-1.17-1.56-1.17-2.97 0-1.41.74-2.11 1-2.4.26-.29.57-.36.76-.36.19 0 .38 0 .55.01.18.01.41-.07.64.49.24.56.81 1.97.88 2.12.07.14.12.31.02.5-.1.19-.14.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.29-.12.57.17.28.75 1.24 1.61 2 1.1.98 2.03 1.28 2.32 1.42.29.14.46.12.63-.07.17-.19.73-.85.93-1.14.19-.29.38-.24.64-.14.26.1 1.66.78 1.94.92.29.14.48.21.55.33.07.12.07.68-.17 1.36z"/></svg><span class="wa-float-text">Help</span></a>`;
+
+const page = (req, title, body, opts = {}) => {
+  const s = (req && req.session) || {};
+  const head = `<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title}</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">`;
+
+  if (opts.auth) {
+    return `<!doctype html>
+<html lang="en"><head>${head}
+</head><body class="auth-body">
+<div class="auth-wrap">
+<a href="/" class="auth-logo"><span class="auth-logo-icon">${BOLT_SVG}</span><span class="auth-logo-text">OTP Wala</span></a>
+${body}
+<p class="auth-back"><a href="/">← Back to Homepage</a></p>
+</div>
+${WA_FLOAT}
+</body></html>`;
+  }
+
+  let actions = '';
+  // Admin link only for the signed-in admin; the secret path is never shown to others
+  if (s.isAdmin) {
+    actions += `<a href="${esc(process.env.ADMIN_PATH)}" class="admin-chip" title="Admin panel">Admin</a>`;
+  }
+  if (s.userId) {
+    const row = db.prepare('SELECT balance FROM users WHERE id = ?').get(s.userId);
+    const chip = row ? `<a href="/wallet" class="wallet-chip" title="Wallet balance">Wallet: Rs ${row.balance.toFixed(2)}</a>` : '';
+    actions += `${chip}<a href="/orders" class="nav-link">Orders</a><a href="/logout" class="nav-link">Log out</a>`;
+  } else if (!s.isAdmin) {
+    actions = `<a href="/login" class="nav-link">Log in</a><a href="/signup" class="btn btn-primary btn-sm">Sign up</a>`;
+  } else {
+    actions += `<a href="/logout" class="nav-link">Log out</a>`;
+  }
+
+  if (opts.admin) {
+    const adminActive = opts.adminActive || 'payments';
+    return `<!doctype html>
+<html lang="en"><head>${head}
+</head><body>
+<header class="admin-bar">
+<div class="admin-bar-in">
+<a class="admin-brand" href="${esc(process.env.ADMIN_PATH)}"><span class="brand-icon">${BOLT_SVG}</span><span>OTP Wala Admin</span></a>
+<nav class="admin-nav" aria-label="Admin menu">
+<a class="admin-nav-link${adminActive === 'payments' ? ' is-active' : ''}" href="${esc(process.env.ADMIN_PATH)}">Pending payments</a>
+<a class="admin-nav-link${adminActive === 'customers' ? ' is-active' : ''}" href="/admin/customers">Customers</a>
+<a class="admin-nav-link" href="/">Home</a>
+<a class="admin-nav-link admin-nav-out" href="/logout">Log out</a>
+</nav>
+</div>
+</header>
+<main class="wrap">${body}</main>
+${WA_FLOAT}
+</body></html>`;
+  }
+
+  return `<!doctype html>
+<html lang="en"><head>${head}
+</head><body>
+<header class="topbar"><div class="nav">
+<a class="brand" href="/"><span class="brand-icon">${BOLT_SVG}</span><span class="brand-name">OTP Wala</span></a>
+<nav class="nav-actions">${actions}</nav>
+</div></header>
+<main class="wrap">${body}</main>
+${WA_FLOAT}
+</body></html>`;
+};
+
+const authPage = (req, title, body) => page(req, title, body, { auth: true });
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---------- SastaSMS helpers ----------
+
+const KEY_PLACEHOLDER = 'paste-your-sastasms-key-here';
+
+// True only when a real SastaSMS key is set in .env
+function sastaReady() {
+  const k = (process.env.SASTASMS_API_KEY || '').trim();
+  return k !== '' && k !== KEY_PLACEHOLDER;
+}
+
+function countryMeta(code) {
+  const m = COUNTRY_META[String(code)];
+  return m ? { name: m.name, flag: m.flag } : { name: 'Country ' + code, flag: '🌐' };
+}
+
+// ---------- Local app logos (public/icons/*.svg, no CDN) ----------
+let ICON_FILES = new Set();
+try { ICON_FILES = new Set(fs.readdirSync(path.join(__dirname, 'public', 'icons')).filter(f => f.endsWith('.svg'))); } catch (e) {}
+const CODE_LOGOS = { wa: 'whatsapp', bye: 'whatsapp', tg: 'telegram', go: 'google', google_multi: 'gmail', fb: 'facebook', facebook_multi: 'facebook', ig: 'instagram', instagram_multi: 'instagram', tw: 'x', lf: 'tiktok', fu: 'snapchat', am: 'amazon', mm: 'microsoft', pffg: 'apple', nf: 'netflix', ds: 'discord', discord_1_multi: 'discord', ub: 'uber', ts: 'paypal', aon: 'binance', abn: 'bybit', wb: 'wechat', me: 'line', vk: 'vk', mt: 'steam', hb: 'twitch', bnl: 'reddit', sf: 'spotify', tn: 'linkedin', tb: 'tinder', mo: 'bumble', ka: 'shopee', jg: 'grab', ge: 'paytm', noh: 'phonepe', dy: 'zomato', jx: 'swiggy', xt: 'flipkart', hp: 'meesho', ly: 'ola', hw: 'alipay', chatgpt_1_multi: 'chatgpt', gr_aw: 'aws', re: 'coinbase', aor: 'okx', pnts: 'pinterest', mb: 'yahoo' };
+const NAME_LOGOS = [
+  [/whatsapp/i, 'whatsapp'], [/instagram|threads/i, 'instagram'], [/telegram/i, 'telegram'],
+  [/gmail/i, 'gmail'], [/youtube/i, 'youtube'], [/google/i, 'google'], [/facebook/i, 'facebook'],
+  [/twitter/i, 'x'], [/amazon/i, 'amazon'], [/aws/i, 'aws'], [/ziglu/i, 'ziglu'], [/11x/i, '11xgame'],
+  [/tiktok/i, 'tiktok'], [/snapchat/i, 'snapchat'], [/netflix/i, 'netflix'], [/microsoft|outlook|hotmail/i, 'microsoft'],
+  [/apple/i, 'apple'], [/discord/i, 'discord'], [/uber/i, 'uber'], [/paypal/i, 'paypal'], [/binance/i, 'binance'],
+  [/bybit/i, 'bybit'], [/wechat/i, 'wechat'], [/^line\b/i, 'line'], [/vk|vkontakte/i, 'vk'], [/steam/i, 'steam'],
+  [/twitch/i, 'twitch'], [/reddit/i, 'reddit'], [/spotify/i, 'spotify'], [/linkedin/i, 'linkedin'],
+  [/tinder/i, 'tinder'], [/bumble/i, 'bumble'], [/shopee/i, 'shopee'], [/grab/i, 'grab'], [/paytm/i, 'paytm'],
+  [/phonepe/i, 'phonepe'], [/zomato/i, 'zomato'], [/swiggy/i, 'swiggy'], [/flipkart/i, 'flipkart'],
+  [/meesho/i, 'meesho'], [/\bola\b/i, 'ola'], [/alipay/i, 'alipay'], [/chatgpt|openai/i, 'chatgpt'],
+  [/coinbase/i, 'coinbase'], [/okx/i, 'okx'], [/pinterest/i, 'pinterest'], [/yahoo/i, 'yahoo'],
+  [/\baol\b/i, 'aol'], [/ebay/i, 'ebay'], [/ajio/i, 'ajio'], [/airtel/i, 'airtel'], [/blinkit/i, 'blinkit'],
+  [/big ?basket/i, 'bigbasket'], [/delhivery/i, 'delhivery'], [/hotstar|disney/i, 'hotstar'],
+  [/coinswitch/i, 'coinswitch'], [/cultfit/i, 'cultfit'], [/firstcry/i, 'firstcry'], [/astrotalk/i, 'astrotalk'],
+  [/citymall/i, 'citymall'], [/blablacar/i, 'blablacar'], [/truecaller/i, 'truecaller']
+];
+function logoFor(code, name) {
+  let key = CODE_LOGOS[String(code || '')] || '';
+  if (!key) {
+    const nm = String(name || '');
+    for (const [re, k] of NAME_LOGOS) if (re.test(nm)) { key = k; break; }
+  }
+  if (!key) {
+    const c = String(code || '').toLowerCase();
+    for (const [re, k] of NAME_LOGOS) if (re.test(c)) { key = k; break; }
+  }
+  return key && ICON_FILES.has(key + '.svg') ? '/icons/' + key + '.svg' : null;
+}
+function isMultiService(s) {
+  return !!(s && (s.multi || /multi/i.test(String(s.code || '') + ' ' + String(s.name || ''))));
+}
+
+// Cheapest selling price per app (cached in the DB, refreshed in the background)
+const MIN_PRICE_TTL = 30 * 60 * 1000;
+const minPriceCache = new Map();
+const minPriceAt = new Map();
+try {
+  for (const r of db.prepare('SELECT code, price, updated_at FROM service_min_prices').all()) {
+    minPriceCache.set(r.code, r.price);
+    minPriceAt.set(r.code, r.updated_at);
+  }
+} catch (e) {}
+let minPriceBusy = false;
+function saveMinPrice(code, price) {
+  const key = String(code || '');
+  const p = Number(price);
+  if (!key || !Number.isFinite(p)) return;
+  const now = Date.now();
+  if (minPriceCache.get(key) === p && now - (minPriceAt.get(key) || 0) < 60000) return;
+  minPriceCache.set(key, p);
+  minPriceAt.set(key, now);
+  try {
+    db.prepare('INSERT INTO service_min_prices (code, price, updated_at) VALUES (?,?,?) ON CONFLICT(code) DO UPDATE SET price=excluded.price, updated_at=excluded.updated_at').run(key, p, now);
+  } catch (e) {}
+}
+async function refreshMinPrices(codes) {
+  if (minPriceBusy || !sastaReady()) return;
+  const now = Date.now();
+  const todo = (codes || []).filter(c => !minPriceAt.has(String(c)) || now - minPriceAt.get(String(c)) > MIN_PRICE_TTL);
+  if (!todo.length) return;
+  minPriceBusy = true;
+  try {
+    for (let i = 0; i < todo.length; i += 4) {
+      await Promise.all(todo.slice(i, i + 4).map(async code => {
+        try {
+          const cs = buildCountryList(await sasta.getPrices(String(code)), String(code));
+          if (cs && cs.length) saveMinPrice(code, cs[0].price);
+        } catch (e) {}
+      }));
+    }
+  } finally { minPriceBusy = false; }
+}
+function decorateServices(list) {
+  return (list || []).map(s => {
+    const row = { ...s, logo: s.logo !== undefined ? s.logo : logoFor(s.code, s.name), multi: isMultiService(s) };
+    const mp = minPriceCache.get(String(s.code));
+    if (mp != null) row.minPrice = mp;
+    return row;
+  });
+}
+
+// App look for order cards: icon, colour and name from services.js
+function serviceMeta(code) {
+  const key = String(code || '');
+  const s = SERVICES.find(x => x.code === key);
+  if (s) return { name: s.name, icon: s.icon || s.name.charAt(0).toUpperCase(), color: s.color || '#7c3aed', dark: !!s.dark, logo: logoFor(s.code, s.name) };
+  const name = key || 'Service';
+  return { name, icon: name.charAt(0).toUpperCase(), color: '#7c3aed', dark: false, logo: logoFor(key, name) };
+}
+
+// Logo tile (local SVG) for cards, with a coloured letter fallback
+function appLogoChip(sm, cls) {
+  if (sm.logo) return `<span class="${cls} app-logo"><img src="${sm.logo}" alt="" width="44" height="44"></span>`;
+  return `<span class="svc-icon ${cls}${sm.dark ? ' dark' : ''}" style="background:${esc(sm.color)}">${esc(sm.icon)}</span>`;
+}
+
+// Phone numbers come from the supplier with the country code in front.
+// For known countries show the dial code separately, like +62 8516...
+const DIAL_CODES = { '6': '62', '22': '91', '12': '1', '187': '1', '16': '44', '66': '92', '60': '880', '4': '63', '7': '60', '10': '84', '52': '66', '110': '963', '1': '380', '2': '7', '36': '1', '43': '49', '78': '33', '86': '39', '175': '61', '182': '81', '10350': '82', '10351': '65', '95': '971', '53': '966' };
+function splitPhone(phone, country) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const cc = DIAL_CODES[String(country)];
+  if (cc && digits.indexOf(cc) === 0 && digits.length >= cc.length + 6) {
+    return { dial: '+' + cc, number: digits.slice(cc.length) };
+  }
+  return { dial: '', number: String(phone || '') };
+}
+
+// Short readable date in Indian time for an order time (ms)
+function shortDate(ms) {
+  const d = new Date(Number(ms) || 0);
+  if (isNaN(d)) return '';
+  return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+function pickSupplierPrice(v) {
+  if (v == null || typeof v !== 'object') return null;
+  const raw = v.cost ?? v.price ?? v.supplierPrice ?? v.cost_price;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+
+// SastaSMS GET getPrices response (from the API docs):
+//   { status: "OK", data: { "22": { "wa": { cost: 120.96, count: 67100 } }, "*": {...} } }
+// Older/likely shapes are also handled:
+//   { "<country>": { cost: "12.5", count: 10 } }, { prices: {...} }, { data: {...} },
+//   [ { country: "0", cost: 12.5 } ]
+// Returns the supplier price as a number, or null when the shape is
+// unexpected or the country is not found.
+function findSupplierNode(data, country, service) {
+  if (!data || typeof data !== 'object') return null;
+  let src = data;
+  if (!Array.isArray(src) && src.data && typeof src.data === 'object') src = src.data;
+  else if (!Array.isArray(src) && src.prices && typeof src.prices === 'object') src = src.prices;
+  const key = String(country);
+  if (Array.isArray(src)) {
+    for (const item of src) {
+      if (item && typeof item === 'object' && String(item.country ?? item.id ?? item.code) === key) return item;
+    }
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(src, key)) return null;
+  let v = src[key];
+  if (service != null && v && typeof v === 'object' && Object.prototype.hasOwnProperty.call(v, String(service))) v = v[String(service)];
+  return v;
+}
+
+function extractSupplierPrice(data, country, service) {
+  return pickSupplierPrice(findSupplierNode(data, country, service));
+}
+
+// Stock count from the supplier price list: { cost, count }. Kept only as a number.
+function pickSupplierCount(v) {
+  if (!v || typeof v !== 'object') return null;
+  const raw = v.count ?? v.stock ?? v.available ?? v.total ?? v.numbers;
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function extractSupplierCount(data, country, service) {
+  return pickSupplierCount(findSupplierNode(data, country, service));
+}
+
+// Build a clean country list with our selling price, never the supplier cost.
+// Response shape: [ { country, price, name, flag }, ... ]
+function buildCountryList(data, service) {
+  if (!data || typeof data !== 'object') return null;
+  let src = data;
+  if (!Array.isArray(src) && src.data && typeof src.data === 'object') src = src.data;
+  else if (!Array.isArray(src) && src.prices && typeof src.prices === 'object') src = src.prices;
+  const out = [];
+  if (Array.isArray(src)) {
+    for (const item of src) {
+      if (!item || typeof item !== 'object') continue;
+      const country = item.country ?? item.id ?? item.code;
+      const sp = extractSupplierPrice([item], country, service);
+      const avail = extractSupplierCount([item], country, service);
+      if (country != null && sp !== null) out.push({ country: String(country), price: sellPrice(country, sp, service), available: avail, ...countryMeta(country) });
+    }
+  } else {
+    for (const country of Object.keys(src)) {
+      if (String(country) === '*') continue; // SastaSMS "listed price" row, not a country
+      const sp = extractSupplierPrice(src, country, service);
+      const avail = extractSupplierCount(src, country, service);
+      if (sp !== null) out.push({ country: String(country), price: sellPrice(country, sp, service), available: avail, ...countryMeta(country) });
+    }
+  }
+  out.sort((a, b) => a.price - b.price);
+  return out.length ? out : null;
+}
+
+// Country prices saved in country_prices (used when there is no API key yet)
+function seededCountries(service) {
+  if (!service) return [];
+  const rows = db.prepare('SELECT country, price FROM country_prices WHERE service = ?').all(String(service));
+  const out = rows.map(r => ({ country: String(r.country), price: r.price, ...countryMeta(r.country) }));
+  out.sort((a, b) => a.price - b.price);
+  return out;
+}
+
+// Read SastaSMS getServicesList reply into [{ code, name }]
+function liveServiceList(data) {
+  if (!data || typeof data !== 'object') return [];
+  let src = data;
+  if (!Array.isArray(src) && src.services && typeof src.services === 'object') src = src.services;
+  else if (!Array.isArray(src) && src.data && typeof src.data === 'object') src = src.data;
+  const out = [];
+  if (Array.isArray(src)) {
+    for (const item of src) {
+      if (!item || typeof item !== 'object') continue;
+      const code = item.code ?? item.id;
+      if (code == null) continue;
+      out.push({ code: String(code), name: String(item.name ?? code).trim() || String(code), multi: !!item.multi_sms });
+    }
+  } else {
+    for (const k of Object.keys(src)) {
+      const v = src[k];
+      if (!v || typeof v !== 'object') continue;
+      const code = String(v.code ?? k);
+      out.push({ code, name: String(v.name ?? code).trim() || code, multi: !!v.multi_sms });
+    }
+  }
+  return out.filter(x => x.code && x.code !== 'undefined');
+}
+
+// ---------- Sign up / login / logout ----------
+
+const ICON_MAIL = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>`;
+const ICON_LOCK = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`;
+const ICON_USER = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+
+const field = (label, icon, input) => `<div class="form-group"><label>${label}</label><div class="input-wrap">${icon}${input}</div></div>`;
+
+const signupForm = `<section class="auth-card">
+<h1 class="auth-title">Create account</h1>
+<p class="auth-sub">Get virtual phone numbers from 180+ countries</p>
+<form method="post" action="/signup" class="form">
+${field('Full Name', ICON_USER, '<input name="name" placeholder="Your full name" autocomplete="name" required>')}
+${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
+${field('Password', ICON_LOCK, '<input name="password" type="password" placeholder="Password (8+ characters)" autocomplete="new-password" required minlength="8">')}
+${field('Confirm Password', ICON_LOCK, '<input name="password2" type="password" placeholder="Type password again" autocomplete="new-password" required minlength="8">')}
+<button class="btn btn-primary btn-block">Create account</button>
+</form>
+<p class="alt">Already have an account? <a href="/login">Log in here</a></p>
+</section>`;
+
+const loginForm = `<section class="auth-card">
+<h1 class="auth-title">Welcome back</h1>
+<p class="auth-sub">Login to your OTP Wala account</p>
+<form method="post" action="/login" class="form">
+${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
+${field('Password', ICON_LOCK, '<input name="password" type="password" placeholder="Enter your password" autocomplete="current-password" required>')}
+<p class="forgot-link"><a href="/forgot-password">Forgot password?</a></p>
+<button class="btn btn-primary btn-block">Log in</button>
+</form>
+<p class="alt">New here? <a href="/signup">Create account</a></p>
+</section>`;
+
+app.get('/signup', (req, res) => {
+  res.send(authPage(req, 'Sign up', signupForm));
+});
+
+app.post('/signup', authLimiter, (req, res) => {
+  const { name, email, password, password2 } = req.body;
+  const fail = msg => res.send(authPage(req, 'Sign up', `<section class="auth-card"><h1 class="auth-title">Create account</h1><p class="err">${esc(msg)}</p><a class="btn btn-outline btn-block" href="/signup">Back</a></section>`));
+  if (!name || !email || !password) return fail('Please fill everything.');
+  if (password.length < 8) return fail('Password must be at least 8 characters.');
+  if (password !== password2) return fail('The two passwords do not match.');
+  const mail = email.trim().toLowerCase();
+  if (db.prepare('SELECT id FROM users WHERE email = ?').get(mail)) return fail('This email already has an account.');
+  const hash = bcrypt.hashSync(password, 12);
+  const info = db.prepare('INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)').run(name.trim(), mail, hash);
+  req.session.userId = info.lastInsertRowid;
+  res.redirect('/');
+});
+
+app.get('/login', (req, res) => {
+  res.send(authPage(req, 'Log in', loginForm));
+});
+
+app.post('/login', authLimiter, (req, res) => {
+  const mail = String(req.body.email || '').trim().toLowerCase();
+  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(mail);
+  if (!user || !bcrypt.compareSync(String(req.body.password || ''), user.password_hash)) {
+    return res.send(authPage(req, 'Log in', `<section class="auth-card"><h1 class="auth-title">Welcome back</h1><p class="err">Wrong email or password.</p><a class="btn btn-outline btn-block" href="/login">Try again</a></section>`));
+  }
+  req.session.userId = user.id;
+  res.redirect('/');
+});
+
+app.get('/logout', (req, res) => req.session.destroy(() => res.redirect('/login')));
+
+const needLogin = (req, res, next) => req.session.userId ? next() : res.redirect('/login');
+
+// Forgot password: no email service is set up, so the request goes to the admin panel.
+const WA_HELP = 'https://wa.me/6285710786092';
+
+app.get('/forgot-password', (req, res) => {
+  res.send(authPage(req, 'Forgot password', `<section class="auth-card">
+<h1 class="auth-title">Forgot password?</h1>
+<p class="auth-sub">Enter your signup email. Admin will reset your password.</p>
+<form method="post" action="/forgot-password" class="form">
+${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
+<button class="btn btn-primary btn-block">Send reset request</button>
+</form>
+<p class="alt"><a href="/login">← Back to login</a></p>
+</section>`));
+});
+
+app.post('/forgot-password', (req, res) => {
+  const mail = String(req.body.email || '').trim().toLowerCase();
+  const user = mail ? db.prepare('SELECT id FROM users WHERE email = ?').get(mail) : null;
+  if (user) {
+    const open = db.prepare("SELECT id FROM password_resets WHERE user_id = ? AND status = 'pending'").get(user.id);
+    if (!open) db.prepare('INSERT INTO password_resets (user_id, email) VALUES (?,?)').run(user.id, mail);
+  }
+  res.send(authPage(req, 'Forgot password', `<section class="auth-card">
+<h1 class="auth-title">Request sent</h1>
+<p class="ok">Admin will reset your password. Please talk to customer care on WhatsApp.</p>
+<p class="muted">After admin sets your new password, log in with that new password. Your old password will not work.</p>
+<a class="btn btn-primary btn-block" href="${WA_HELP}" target="_blank" rel="noopener">Chat on WhatsApp</a>
+<a class="btn btn-outline btn-block" href="/login">← Back to login</a>
+</section>`));
+});
+
+// ---------- Prices, buying, OTP, refunds ----------
+
+const CANCEL_AFTER_MS = 5 * 60 * 1000; // cancel button opens after 5 minutes
+const LIFE_MS = 20 * 60 * 1000;        // number lives 20 minutes
+
+// Price shown to the user for one country.
+// A fixed own price (row in country_prices) is used only when it is above the
+// live supplier price. When no fixed own price is set, the supplier cost is
+// used with the default commission from settings (150% = 2.5x cost), rounded to paise.
+// The price is never below cost: it is always at least supplier price + 0.01.
+function sellPrice(country, supplierPrice, service) {
+  const above = p => p > supplierPrice;
+  if (service != null) {
+    const one = db.prepare('SELECT price FROM country_prices WHERE country = ? AND service = ?').get(String(country), String(service));
+    if (one && above(one.price)) return one.price;
+  }
+  const fixed = db.prepare("SELECT price FROM country_prices WHERE country = ? AND service = ''").get(String(country));
+  if (fixed && above(fixed.price)) return fixed.price;
+  const row = db.prepare("SELECT value FROM settings WHERE key='default_commission_percent'").get();
+  const pct = Number(row ? row.value : 150);
+  let p = Math.round(supplierPrice * (1 + pct / 100) * 100) / 100;
+  if (!(p > supplierPrice)) p = Math.round((supplierPrice + 0.01) * 100) / 100;
+  return p;
+}
+
+// ---------- Cached service and country lists ----------
+// The home page is built with these lists inside the HTML, so a refresh shows
+// apps and countries at once with no loading text. Lists are cached for 10 minutes.
+const LIST_TTL = 10 * 60 * 1000;
+let svcCache = { at: 0, list: null };
+const countryCache = new Map();
+
+async function getServiceList() {
+  if (!sastaReady()) return { services: decorateServices(SERVICES), notice: 'Number service is not set up yet.' };
+  if (svcCache.list && Date.now() - svcCache.at < LIST_TTL) {
+    refreshMinPrices(svcCache.list.filter(s => s.popular && s.code).map(s => s.code));
+    return { services: decorateServices(svcCache.list) };
+  }
+  let live = [];
+  try { live = liveServiceList(await sasta.getServices()); } catch (e) { live = []; }
+  if (!live.length) {
+    refreshMinPrices(SERVICES.filter(s => s.popular && s.code).map(s => s.code));
+    return { services: decorateServices(SERVICES) };
+  }
+  const liveByCode = new Map(live.map(x => [x.code, x]));
+  const out = SERVICES.map(s => {
+    const l = liveByCode.get(s.code);
+    return l ? { ...s, name: l.name || s.name, multi: !!l.multi } : s;
+  });
+  const seen = new Set(out.map(s => s.code));
+  const palette = ['#7c3aed', '#0ea5e9', '#f97316', '#10b981', '#e11d48', '#8b5cf6', '#f59e0b', '#2563eb'];
+  const extras = [];
+  for (const l of live) {
+    if (seen.has(l.code)) continue;
+    seen.add(l.code);
+    const name = (l.name || l.code).trim();
+    extras.push({ code: l.code, name, icon: name.charAt(0).toUpperCase(), color: palette[extras.length % palette.length], multi: !!l.multi });
+  }
+  extras.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  svcCache = { at: Date.now(), list: out.concat(extras) };
+  refreshMinPrices(out.filter(s => s.popular && s.code).map(s => s.code));
+  return { services: decorateServices(svcCache.list) };
+}
+
+async function getCountryList(service) {
+  const key = String(service || '');
+  if (!key) return { countries: [] };
+  if (!sastaReady()) {
+    return {
+      notice: 'Number service is not set up yet. Country prices are shown from the saved price list. Buying will start when the number service is connected.',
+      countries: seededCountries(key)
+    };
+  }
+  const hit = countryCache.get(key);
+  if (hit && Date.now() - hit.at < LIST_TTL) return { countries: hit.list };
+  try {
+    const data = await sasta.getPrices(key);
+    const countries = buildCountryList(data, key);
+    if (!countries) return { error: 'Price list is not available right now.' };
+    countryCache.set(key, { at: Date.now(), list: countries });
+    return { countries };
+  } catch (e) {
+    return { error: 'Price list is not available right now.' };
+  }
+}
+
+// ---------- Home (buy page) ----------
+
+app.get('/', needLogin, async (req, res) => {
+  const u = db.prepare('SELECT name, balance FROM users WHERE id = ?').get(req.session.userId);
+  const wantSvc = String(req.query.service || '');
+  const svcRes = await getServiceList();
+  const sList = svcRes.services || decorateServices(SERVICES);
+  const pick = sList.find(s => s.code === wantSvc) || sList.find(s => s.popular) || sList[0];
+  const serviceCode = pick ? pick.code : '';
+  const cRes = serviceCode ? await getCountryList(serviceCode) : { countries: [] };
+  const boot = JSON.stringify({
+    services: sList,
+    active: serviceCode,
+    countries: cRes.countries || [],
+    notice: cRes.notice || cRes.error || '',
+    wantCountry: String(req.query.country || '')
+  }).replace(/</g, '\\u003c');
+  res.send(page(req, 'OTP Wala - Buy number', `<section class="card search-card">
+<div class="search-wrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+<input id="search" class="input search-input" type="search" placeholder="Search app or country" autocomplete="off"></div>
+</section>
+
+<section class="hero home-head">
+<div><p class="eyebrow">Welcome back</p><h1>Hello, ${esc(u.name)}</h1></div>
+<a class="btn btn-outline btn-sm" href="/wallet">Add money</a>
+</section>
+
+<div id="alert" class="err" hidden></div>
+
+<section class="card">
+<div class="section-head"><h2>Select an app</h2><span class="muted" id="svc-count"></span></div>
+<div id="svc-grid" class="svc-grid"></div>
+<button type="button" id="svc-more" class="btn btn-outline btn-block" hidden></button>
+</section>
+
+<section class="card" id="country-card">
+<div class="section-head"><h2 id="country-title">Select a country</h2><span class="muted" id="country-count"></span></div>
+<div class="country-tools">
+<div class="search-wrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+<input id="country-search" class="input search-input" type="search" placeholder="Search by country..." autocomplete="off"></div>
+<div class="country-sort">
+<select id="sort-qty" class="input sort-select" aria-label="Sort by stock">
+<option value="qty_desc">Qty: High to low</option>
+<option value="qty_asc">Qty: Low to high</option>
+</select>
+<select id="sort-price" class="input sort-select" aria-label="Sort by price">
+<option value="price_asc" selected>Price: Low to high</option>
+<option value="price_desc">Price: High to low</option>
+</select>
+</div>
+</div>
+<div id="country-notice" class="notice" hidden></div>
+<div id="country-list" class="country-list"></div>
+<button type="button" id="country-more" class="btn btn-outline btn-block" hidden></button>
+</section>
+
+<script>
+(function(){
+  var boot = ${boot};
+  var $ = function(id){ return document.getElementById(id); };
+  var services = Array.isArray(boot.services) ? boot.services : [];
+  var active = null, showAll = false, showAllCountries = false, countries = [], buyingCode = null;
+  var sortBy = 'price', sortDir = 'asc';
+  var wantCountry = boot.wantCountry || '';
+  var mem = {};
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+  function setAlert(msg, isErr){
+    var a = $('alert');
+    if (!msg) { a.hidden = true; a.innerHTML = ''; return; }
+    a.hidden = false; a.className = isErr ? 'err' : 'ok';
+    if (msg.indexOf('Not enough balance') !== -1) a.innerHTML = esc(msg) + ' <a href="/wallet">Add money</a>';
+    else a.textContent = msg;
+  }
+  function svcLogo(s){
+    if (s.logo) return '<span class="svc-logo"><img src="' + esc(s.logo) + '" alt="" loading="lazy" width="46" height="46"></span>';
+    var cls = 'svc-logo svc-logo-letter' + (s.dark ? ' dark' : '');
+    return '<span class="' + cls + '" style="background:' + esc(s.color || '#7c3aed') + '">' + esc(s.icon || String(s.name || '?').trim().charAt(0).toUpperCase()) + '</span>';
+  }
+  function svcPrice(s){
+    if (s.minPrice == null || !isFinite(Number(s.minPrice))) return '<span class="svc-price"></span>';
+    var p = Number(s.minPrice);
+    return '<span class="svc-price">Rs ' + (p % 1 === 0 ? p.toFixed(0) : p.toFixed(2)) + '</span>';
+  }
+  function renderServices(){
+    var q = $('search').value.trim().toLowerCase();
+    var list = services.filter(function(s){ return !q || s.name.toLowerCase().indexOf(q) !== -1 || s.code.toLowerCase().indexOf(q) !== -1; });
+    var popular = list.filter(function(s){ return s.popular; });
+    var rest = list.filter(function(s){ return !s.popular; });
+    var shown = q ? list : (showAll ? popular.concat(rest) : popular);
+    if (!shown.length && !q && services.length) shown = services.slice(0, 12);
+    $('svc-count').textContent = q ? shown.length + ' found' : popular.length + ' popular · ' + services.length + ' total';
+    $('svc-grid').innerHTML = shown.length
+      ? shown.map(function(s){
+          return '<button type="button" class="svc-card' + (active === s.code ? ' active' : '') + '" data-code="' + esc(s.code) + '">' + svcLogo(s) + '<span class="svc-info"><span class="svc-name">' + esc(s.name) + '</span><span class="svc-tag' + (s.multi ? ' multi' : '') + '">' + (s.multi ? 'MULTI OTP' : 'SINGLE OTP') + '</span></span>' + svcPrice(s) + '</button>';
+        }).join('')
+      : '<p class="empty">No service matches your search.</p>';
+    var more = $('svc-more');
+    if (!q && rest.length) {
+      more.hidden = false;
+      more.textContent = showAll ? 'Show fewer services' : 'Show all ' + services.length + ' services';
+    } else more.hidden = true;
+  }
+  function renderCountries(){
+    var q = $('search').value.trim().toLowerCase();
+    var cq = $('country-search').value.trim().toLowerCase();
+    var all = countries.filter(function(c){
+      var name = String(c.name || '').toLowerCase();
+      var okTop = !q || name.indexOf(q) !== -1 || String(c.country) === q;
+      var okCountry = !cq || name.indexOf(cq) !== -1 || String(c.country) === cq;
+      return okTop && okCountry;
+    });
+    var searching = !!(q || cq);
+    var sorted = all.slice();
+    if (sortBy === 'qty') {
+      sorted.sort(function(a, b){
+        var d = (Number(b.available) || 0) - (Number(a.available) || 0);
+        return sortDir === 'desc' ? d : -d;
+      });
+    } else {
+      sorted.sort(function(a, b){
+        var d = Number(a.price) - Number(b.price);
+        return sortDir === 'desc' ? -d : d;
+      });
+    }
+    var list = (!searching && !showAllCountries && sorted.length > 25) ? sorted.slice(0, 25) : sorted;
+    $('country-list').innerHTML = list.length
+      ? list.map(function(c){
+          var av = (c.available === null || c.available === undefined || !isFinite(Number(c.available))) ? '' : '<span class="country-avail">' + Number(c.available).toLocaleString('en-IN') + ' available</span>';
+          return '<div class="country-row"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name">' + esc(c.name) + '</span><span class="country-price-chip">from Rs ' + Number(c.price).toFixed(2) + ' <span class="country-caret">▾</span></span>' + av + '<button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>';
+        }).join('')
+      : (searching ? '<p class="empty">No country matches your search.</p>' : '<p class="empty">No country price is available for this service.</p>');
+    $('country-count').textContent = all.length ? (all.length === 1 ? '1 country' : all.length + ' countries') : '';
+    var more = $('country-more');
+    if (!searching && sorted.length > 25) {
+      more.hidden = false;
+      more.textContent = showAllCountries ? 'Show fewer countries' : 'Show all ' + sorted.length + ' countries';
+    } else more.hidden = true;
+  }
+  function highlightPick(){
+    if (!wantCountry) return;
+    var pick = document.querySelector('.buy-btn[data-country="' + String(wantCountry).replace(/"/g, '') + '"]');
+    if (pick) {
+      var row = pick.closest ? pick.closest('.country-row') : null;
+      if (row) row.classList.add('repeat-pick');
+      pick.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+  function noteMinPrice(code, list){
+    if (!code || !Array.isArray(list) || !list.length) return;
+    var nums = list.map(function(c){ return Number(c.price); }).filter(function(n){ return isFinite(n); });
+    if (!nums.length) return;
+    var min = Math.min.apply(null, nums);
+    var changed = false;
+    services.forEach(function(s){ if (s.code === code && s.minPrice !== min) { s.minPrice = min; changed = true; } });
+    if (changed) renderServices();
+  }
+  function showCountries(list, notice){
+    countries = Array.isArray(list) ? list : [];
+    if (wantCountry && countries.some(function(c){ return String(c.country) === String(wantCountry); })) showAllCountries = true;
+    var n = $('country-notice');
+    if (notice) { n.hidden = false; n.textContent = notice; } else { n.hidden = true; n.textContent = ''; }
+    noteMinPrice(active, countries);
+    renderCountries();
+    highlightPick();
+  }
+  function cachedCountries(code){
+    if (mem[code]) return mem[code];
+    try {
+      var raw = localStorage.getItem('otpw_countries_' + code);
+      if (raw) { var d = JSON.parse(raw); if (d && Array.isArray(d.countries)) { mem[code] = d; return d; } }
+    } catch (e) {}
+    return null;
+  }
+  function saveCountries(code, data){
+    mem[code] = data;
+    try { localStorage.setItem('otpw_countries_' + code, JSON.stringify(data)); } catch (e) {}
+  }
+  function loadCountries(code, preloaded){
+    active = code; renderServices();
+    showAllCountries = false;
+    $('country-search').value = '';
+    var svc = services.filter(function(s){ return s.code === code; })[0];
+    $('country-title').textContent = 'Select a country for ' + (svc ? svc.name : code);
+    $('country-count').textContent = '';
+    if (preloaded) {
+      showCountries(preloaded.countries, preloaded.notice);
+      if (preloaded.countries && preloaded.countries.length) saveCountries(code, { countries: preloaded.countries, notice: preloaded.notice || '' });
+      return;
+    }
+    var c = cachedCountries(code);
+    if (c) showCountries(c.countries, c.notice);
+    else showCountries([], '');
+    fetch('/api/countries?service=' + encodeURIComponent(code))
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
+      .then(function(x){
+        if (active !== code) return;
+        var d = x.d || {};
+        if (!x.ok || d.error) {
+          if (!c) showCountries([], d.error || 'Country prices are not available right now.');
+          return;
+        }
+        var data = { countries: Array.isArray(d.countries) ? d.countries : [], notice: d.notice || '' };
+        saveCountries(code, data);
+        showCountries(data.countries, data.notice);
+      })
+      .catch(function(){ if (active === code && !c) showCountries([], 'Country prices are not available right now.'); });
+  }
+  function buy(code){
+    var c = countries.filter(function(x){ return String(x.country) === String(code); })[0];
+    if (!c || buyingCode) return;
+    buyingCode = code; renderCountries(); setAlert('');
+    fetch('/buy', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ service: active, country: String(c.country) }) })
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        if (d.orderId) { window.location.href = '/order/' + d.orderId; return; }
+        buyingCode = null; renderCountries();
+        setAlert(d.error || 'This number is out of stock at this time.', true);
+      })
+      .catch(function(){
+        buyingCode = null; renderCountries();
+        setAlert('This number is out of stock at this time.', true);
+      });
+  }
+  document.addEventListener('click', function(e){
+    var b = e.target.closest ? e.target.closest('.svc-card') : null;
+    if (b) { loadCountries(b.getAttribute('data-code')); $('country-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    var buyBtn = e.target.closest ? e.target.closest('.buy-btn') : null;
+    if (buyBtn) buy(buyBtn.getAttribute('data-country'));
+  });
+  $('svc-more').addEventListener('click', function(){ showAll = !showAll; renderServices(); });
+  $('country-more').addEventListener('click', function(){ showAllCountries = !showAllCountries; renderCountries(); });
+  $('search').addEventListener('input', function(){ renderServices(); if (active) renderCountries(); });
+  $('country-search').addEventListener('input', function(){ renderCountries(); });
+  function onSortChange(v){
+    var parts = String(v).split('_');
+    sortBy = parts[0] === 'qty' ? 'qty' : 'price';
+    sortDir = parts[1] === 'desc' ? 'desc' : 'asc';
+    renderCountries();
+  }
+  $('sort-qty').addEventListener('change', function(){ onSortChange(this.value); });
+  $('sort-price').addEventListener('change', function(){ onSortChange(this.value); });
+  // First paint: apps and countries are already inside this HTML from the server
+  renderServices();
+  if (boot.active && services.length) loadCountries(boot.active, { countries: boot.countries || [], notice: boot.notice || '' });
+  else $('svc-grid').innerHTML = '<p class="empty">Services could not be loaded.</p>';
+  // Refresh the app list in the background; no loading text is shown
+  function applyServices(d){
+    if (!d || !Array.isArray(d.services) || !d.services.length) return;
+    services = d.services;
+    if (!active) loadCountries(services[0].code);
+    else renderServices();
+  }
+  var svcRetried = false;
+  function loadSvcList(){
+    fetch('/api/services')
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        applyServices(d);
+        // Popular prices may still be loading on the server: try once more shortly
+        if (!svcRetried && services.some(function(s){ return s.popular && s.minPrice == null; })) {
+          svcRetried = true;
+          setTimeout(loadSvcList, 4000);
+        }
+      })
+      .catch(function(){});
+  }
+  loadSvcList();
+})();
+</script>`));
+});
+
+app.get('/api/services', needLogin, async (req, res) => {
+  res.json(await getServiceList());
+});
+
+app.get('/api/countries', needLogin, async (req, res) => {
+  const result = await getCountryList(req.query.service);
+  if (result.error) return res.status(502).json({ error: result.error });
+  if (Array.isArray(result.countries) && result.countries.length) {
+    const prices = result.countries.map(c => Number(c.price)).filter(n => Number.isFinite(n));
+    if (prices.length) saveMinPrice(req.query.service, Math.min.apply(null, prices));
+  }
+  res.json(result);
+});
+
+const OUT_OF_STOCK_MSG = 'This number is out of stock at this time.';
+
+// Allow only one purchase at a time per user
+const buying = new Set();
+app.use('/buy', needLogin, (req, res, next) => {
+  const id = req.session.userId;
+  if (buying.has(id)) return res.json({ error: 'Please wait, your last purchase is still running.' });
+  buying.add(id);
+  res.on('close', () => buying.delete(id));
+  next();
+});
+
+app.post('/buy', needLogin, async (req, res) => {
+  if (!sastaReady()) return res.json({ error: 'Number service is not set up yet.' });
+  const { service, country } = req.body;
+  const uid = req.session.userId;
+  const sent = req.body.supplierPrice != null && req.body.supplierPrice !== '' ? Number(req.body.supplierPrice) : null;
+
+  // Check the supplier price sent by the client against the real price
+  // from sasta.getPrices(service), so a user cannot send a fake low price.
+  // When the client sends no supplierPrice (normal buy page), the server
+  // uses the real supplier price it just read.
+  let realSp = null;
+  try {
+    realSp = extractSupplierPrice(await sasta.getPrices(service), country, service);
+  } catch (e) {
+    realSp = null;
+  }
+  if (sent !== null && realSp !== null && !(Math.abs(realSp - sent) < 0.005)) {
+    return res.json({ error: 'Price changed. Please refresh and try again.' });
+  }
+  const sp = realSp !== null ? realSp : sent;
+  if (sp === null || !Number.isFinite(sp)) return res.json({ error: 'Price list is not available right now.' });
+
+  const price = sellPrice(country, sp, service);
+
+  // Wallet check comes first, so a low balance always gives the balance message
+  const user = db.prepare('SELECT balance FROM users WHERE id = ?').get(uid);
+  if (user.balance < price) {
+    console.log('[buy] user ' + uid + ' ' + service + '/' + country + ' refused: low balance ' + user.balance + ' < ' + price);
+    return res.json({ error: 'Not enough balance. Please add money to your wallet.' });
+  }
+
+  // Never sell at a loss: supplier price must be below the price we charge
+  if (!(sp < price)) {
+    console.log('[buy] user ' + uid + ' ' + service + '/' + country + ' refused: cost ' + sp + ' >= price ' + price);
+    return res.json({ error: OUT_OF_STOCK_MSG });
+  }
+
+  // maxPrice = what we are willing to pay SastaSMS (never above this)
+  let r;
+  try {
+    r = await sasta.getNumber(service, country, sp);
+  } catch (e) {
+    r = {};
+  }
+  const activationId = r.activationId || r.activation_id || r.id;
+  const phone = r.phone || r.phone_number || r.number;
+  if (!activationId || !phone) return res.json({ error: OUT_OF_STOCK_MSG });
+
+  db.prepare('UPDATE users SET balance = balance - ? WHERE id = ?').run(price, uid);
+  const info = db.prepare(`INSERT INTO orders (user_id, activation_id, service, country, phone, price, cost, created_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run(uid, String(activationId), service, String(country), String(phone), price, sp, Date.now());
+  res.json({ orderId: info.lastInsertRowid });
+});
+
+// created_at is saved as milliseconds (Date.now()). A very old row can hold
+// seconds: accept both so the timers are always right.
+function createdMs(o) {
+  const t = Number(o.created_at) || 0;
+  return t > 0 && t < 1e12 ? t * 1000 : t;
+}
+
+// Read a SastaSMS getStatus reply. state: pending | completed | cancelled | unknown
+function parseSupplierStatus(s) {
+  if (!s || typeof s !== 'object') return { code: null, state: 'unknown' };
+  const raw = typeof s.raw === 'string' ? s.raw : '';
+  let code = s.code || (s.sms && s.sms.code) || null;
+  const m = raw.match(/STATUS_OK:\s*([^\s]+)/);
+  if (!code && m) code = m[1];
+  if (code) return { code: String(code), state: 'completed' };
+  const state = String(s.status || '').toLowerCase();
+  if (raw.startsWith('STATUS_WAIT_CODE') || state === 'pending' || state === 'waiting' || state === 'active' || state === 'waiting_next') return { code: null, state: 'pending' };
+  if (raw.startsWith('STATUS_CANCEL') || state === 'cancelled' || state === 'canceled' || state === 'api_cancelled' || state === 'expired' || state === 'cancel') return { code: null, state: 'cancelled' };
+  if (/NO_ACTIVATION|WRONG_ACTIVATION_ID|BAD_ACTIVATION_ID|ACTIVATION_NOT_FOUND|ALREADY_FINISHED|ALREADY_CANCEL|ALREADY_EXPIRED/i.test(raw)) return { code: null, state: 'cancelled' };
+  return { code: null, state: 'unknown' };
+}
+
+// All text of a SastaSMS reply (JSON or plain text) for error matching
+function supplierText(r) {
+  if (r == null) return '';
+  if (typeof r === 'string') return r;
+  if (typeof r !== 'object') return String(r);
+  return [r.raw, r.error, r.message, r.response, r.result, r.reply, r.status, r.text]
+    .filter(x => typeof x === 'string').join(' ');
+}
+
+// Read a SastaSMS setStatus (cancel, status 8) reply.
+// ok = supplier confirmed cancel (ACCESS_CANCEL); gone = supplier says already cancelled/expired;
+// time_limit = cancel lock not over yet (EARLY_CANCEL_DENIED, number is still active);
+// fail = any other error (number still active), keep order waiting and do not refund.
+function cancelReplyInfo(text) {
+  const t = String(text || '');
+  if (/ALREADY_FINISHED|ALREADY_CANCEL|ALREADY_EXPIRED|ACTIVATION_CANCELED|ACTIVATION_CANCELLED/i.test(t)) return 'gone';
+  if (/ACCESS_CANCEL|CANCEL_OK|CANCELLED|CANCELED|\bSUCCESS\b/i.test(t)) return 'ok';
+  if (/EARLY_CANCEL_DENIED|CANCEL_LOCK|TIME_LIMIT|TOO_EARLY|CANNOT_CANCEL_YET|CANCEL_WINDOW/i.test(t)) return 'time_limit';
+  return 'fail';
+}
+
+// Text of a supplier reply in plain form for the error message
+function supplierReason(text) {
+  const t = String(text || '').trim().replace(/\s+/g, ' ');
+  return t ? t.slice(0, 160) : 'no reply from SastaSMS';
+}
+
+// Refunds exactly once: only a waiting order with refunded=0 can get money back
+function refund(o, newStatus = 'cancelled') {
+  let refunded = 0;
+  db.transaction(() => {
+    const r = db.prepare('UPDATE orders SET status=?, refunded=1 WHERE id=? AND refunded=0 AND status=?').run(newStatus, o.id, 'waiting');
+    if (r.changes) {
+      db.prepare('UPDATE users SET balance=balance+? WHERE id=?').run(o.price, o.user_id);
+      refunded = o.price;
+    }
+  })();
+  return refunded;
+}
+
+const getOrder = id => db.prepare('SELECT * FROM orders WHERE id = ?').get(id);
+
+// Check one waiting order against SastaSMS and apply the rules:
+// - OTP arrived -> done, no refund
+// - supplier cancelled/expired it -> cancelled, refund once
+// - 20 minutes passed with no OTP -> cancel at supplier, expired, refund once
+async function syncOrder(o) {
+  if (!o || o.status !== 'waiting') return o;
+  const age = Date.now() - createdMs(o);
+  let st = null;
+  if (sastaReady()) {
+    try { st = parseSupplierStatus(await sasta.getStatus(o.activation_id)); } catch (e) { st = null; }
+  }
+  if (st && st.code) {
+    db.prepare("UPDATE orders SET status='done', code=? WHERE id=? AND status='waiting'").run(st.code, o.id);
+    return getOrder(o.id);
+  }
+  if (st && st.state === 'cancelled') {
+    refund(o, 'cancelled');
+    return getOrder(o.id);
+  }
+  if (age >= LIFE_MS) {
+    // 20 minutes are over and no OTP came: stop the number at the supplier
+    if (sastaReady() && (!st || st.state === 'pending')) {
+      try {
+        await sasta.setStatus(o.activation_id, 8); // 8 = cancel at SastaSMS
+        // A code could have arrived at the same moment: check before refunding
+        let after = null;
+        try { after = parseSupplierStatus(await sasta.getStatus(o.activation_id)); } catch (e) { after = null; }
+        if (after && after.code) {
+          db.prepare("UPDATE orders SET status='done', code=? WHERE id=? AND status='waiting'").run(after.code, o.id);
+          return getOrder(o.id);
+        }
+      } catch (e) { /* supplier cleanup failed; the user is still refunded for the expired order */ }
+    }
+    refund(o, 'expired');
+    return getOrder(o.id);
+  }
+  return o;
+}
+
+// Look at one order: checks SastaSMS and applies all rules
+app.get('/order/:id/status', needLogin, async (req, res) => {
+  let o = db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(req.params.id, req.session.userId);
+  if (!o) return res.status(404).json({ error: 'Not found' });
+  o = await syncOrder(o);
+  const now = Date.now();
+  const created = createdMs(o);
+  const waiting = o.status === 'waiting';
+  res.json({
+    phone: o.phone,
+    status: o.status,
+    code: o.code,
+    price: o.price,
+    refunded: o.refunded,
+    serverNow: now,
+    expiresAt: created + LIFE_MS,
+    cancelAt: created + CANCEL_AFTER_MS,
+    canCancelInMs: waiting ? Math.max(0, CANCEL_AFTER_MS - (now - created)) : 0,
+    expiresInMs: Math.max(0, LIFE_MS - (now - created))
+  });
+});
+
+app.post('/order/:id/cancel', needLogin, async (req, res) => {
+  const o = db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(req.params.id, req.session.userId);
+  if (!o) return res.status(404).json({ error: 'Not found' });
+  if (o.status === 'done') return res.json({ error: 'OTP already received. This order cannot be cancelled.', status: 'done', code: o.code });
+  if (o.status !== 'waiting') return res.json({ error: 'This order can no longer be cancelled.', status: o.status });
+  const now = Date.now();
+  // 20 minutes are over: the order expires and the money goes back automatically
+  if (now - createdMs(o) >= LIFE_MS) {
+    const done = await syncOrder(o);
+    return res.json({ error: 'This order has expired. The amount was returned to your wallet.', status: done.status, refunded: done.refunded ? done.price : 0 });
+  }
+
+  // Cancel is locked for the first 5 minutes after purchase. Server clock only.
+  const sinceCreated = now - createdMs(o);
+  if (sinceCreated < CANCEL_AFTER_MS) {
+    const waitMs = CANCEL_AFTER_MS - sinceCreated;
+    const left = Math.ceil(waitMs / 1000);
+    return res.json({
+      error: 'You can cancel after 5 minutes. Cancel unlocks in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0') + '. No money was refunded.',
+      status: 'waiting', canCancelInMs: waitMs, locked: true
+    });
+  }
+
+  // 5 minutes are over: cancel is open any time while waiting for the OTP.
+  if (sastaReady()) {
+    // 1. Check the supplier first: an OTP may already be there
+    let st = null;
+    try { st = parseSupplierStatus(await sasta.getStatus(o.activation_id)); } catch (e) { st = null; }
+    if (st && st.code) {
+      db.prepare("UPDATE orders SET status='done', code=? WHERE id=? AND status='waiting'").run(st.code, o.id);
+      return res.json({ error: 'OTP already received. This order cannot be cancelled. No money was refunded.', status: 'done', code: st.code });
+    }
+    if (st && st.state === 'cancelled') {
+      // Number already cancelled/expired at SastaSMS: return the money once
+      const refunded = refund(o, 'cancelled');
+      return res.json({ ok: true, status: 'cancelled', refunded });
+    }
+
+    // 2. Ask SastaSMS to cancel (status 8). Try even if the status check failed.
+    let cr = null, cancelErr = '';
+    try { cr = await sasta.setStatus(o.activation_id, 8); } catch (e) { cancelErr = (e && e.message) || 'no reply'; cr = null; }
+    const cancelText = supplierText(cr) || cancelErr || '';
+    const reply = cancelReplyInfo(cancelText);
+
+    // 3. Check the supplier again: an OTP may have come at the same time
+    let after = null;
+    try { after = parseSupplierStatus(await sasta.getStatus(o.activation_id)); } catch (e) { after = null; }
+    if (after && after.code) {
+      db.prepare("UPDATE orders SET status='done', code=? WHERE id=? AND status='waiting'").run(after.code, o.id);
+      return res.json({ error: 'OTP already received. This order cannot be cancelled. No money was refunded.', status: 'done', code: after.code });
+    }
+    if (after && after.state === 'cancelled') {
+      const refunded = refund(o, 'cancelled');
+      return res.json({ ok: true, status: 'cancelled', refunded });
+    }
+
+    // 4. Refund only when SastaSMS confirmed the cancel, or said the number
+    //    was already cancelled/expired earlier.
+    if (reply === 'ok' || reply === 'gone') {
+      if (reply !== 'ok') console.log('[cancel] order ' + o.id + ' supplier says already gone (' + reply + '): ' + cancelText);
+      const refunded = refund(o, 'cancelled');
+      return res.json({ ok: true, status: 'cancelled', refunded });
+    }
+
+    // 5. Supplier did not cancel (time lock or real error): number is still active
+    //    at SastaSMS. Keep order waiting, no refund, show the real supplier reason.
+    console.log('[cancel] order ' + o.id + ' supplier did not cancel (' + reply + '): ' + cancelText);
+    const why = supplierReason(cancelText);
+    return res.json({ error: 'SastaSMS did not cancel: ' + why + '. Your order is still waiting and no money was refunded. Please try again.', status: 'waiting', supplierReply: why });
+  }
+
+  // No supplier key (local/test mode): cancel locally and refund once
+  const refunded = refund(o, 'cancelled');
+  res.json({ ok: true, status: 'cancelled', refunded });
+});
+
+// Order screen: phone number, countdown, cancel, OTP
+app.get('/order/:id', needLogin, async (req, res) => {
+  let o = db.prepare('SELECT * FROM orders WHERE id = ? AND user_id = ?').get(req.params.id, req.session.userId);
+  if (!o) return res.status(404).send(page(req, 'Order not found', `<section class="card auth-card"><h2>Order not found</h2><p class="muted">This order does not exist.</p><a class="btn btn-primary btn-block" href="/">Back to home</a></section>`));
+  // Opening the page also checks the order: OTP, supplier cancel, or 20 minute expiry
+  o = await syncOrder(o);
+  const serverNow = Date.now();
+  const created = createdMs(o);
+  const expiresInMs = Math.max(0, LIFE_MS - (serverNow - created));
+  const canCancelInMs = o.status === 'waiting' ? Math.max(0, CANCEL_AFTER_MS - (serverNow - created)) : 0;
+  const sm = serviceMeta(o.service);
+  const cm = countryMeta(o.country);
+  const ph = splitPhone(o.phone, o.country);
+  const repeatUrl = '/?service=' + encodeURIComponent(o.service) + '&country=' + encodeURIComponent(o.country);
+  const init = JSON.stringify({
+    id: o.id, phone: o.phone, dial: ph.dial, activation: o.activation_id,
+    service: o.service, repeatUrl,
+    status: o.status, code: o.code || null,
+    price: o.price, serverNow, expiresAt: created + LIFE_MS, cancelAt: created + CANCEL_AFTER_MS,
+    expiresInMs, canCancelInMs, refunded: o.refunded
+  }).replace(/</g, '\\u003c');
+  res.send(page(req, 'Order #' + o.id, `<section class="card order-card" id="order">
+<div class="order-app-head">
+${appLogoChip(sm, 'order-app-icon')}
+<div class="order-app-info">
+<span class="order-app-name">${esc(sm.name)}</span>
+<span class="order-app-sub">Order #${o.id} · ACT ${esc(o.activation_id)}</span>
+</div>
+</div>
+<div class="order-meta">
+<span class="order-country"><span class="order-flag">${esc(cm.flag)}</span> <span class="order-country-name">${esc(cm.name)}</span></span>
+<span class="order-paid">Rs ${Number(o.price).toFixed(2)}</span>
+</div>
+<div id="order-msg" class="ok" hidden></div>
+<div id="order-main"><p class="muted">Loading order...</p></div>
+</section>
+<a class="btn btn-outline btn-block" href="/">Back to home</a>
+<script>
+(function(){
+  var init = ${init};
+  var $ = function(id){ return document.getElementById(id); };
+  var main = $('order-main'), msg = $('order-msg');
+  var id = init.id, phone = init.phone, status = init.status, code = init.code, price = Number(init.price) || 0;
+  var dial = init.dial || '', repeatUrl = init.repeatUrl || '/';
+  var restPhone = phone;
+  if (dial) { var ccDigits = dial.replace('+', ''); if (restPhone.indexOf(ccDigits) === 0) restPhone = restPhone.slice(ccDigits.length); }
+  var fullPhone = dial ? (dial + restPhone) : phone;
+  // Server times are turned into local deadlines once, so a wrong phone clock
+  // cannot change the countdown. Both timers tick every second locally.
+  var expiresAt = Date.now() + Number(init.expiresInMs || 0);
+  var canCancelAt = Date.now() + Number(init.canCancelInMs || 0);
+  var stopped = status !== 'waiting', cancelBusy = false, pollTimer = null, tickTimer = null, redirectTimer = null;
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+  function fmt(ms){ var s = Math.max(0, Math.ceil(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); }
+  function toast(text, error){ msg.hidden = false; msg.className = error ? 'err' : 'ok'; msg.textContent = text; }
+  function phoneHTML(){ return '<div class="phone-box"><span class="phone-parts">' + (dial ? '<span class="phone-cc">' + esc(dial) + '</span> ' : '') + '<span class="phone-num" id="phone-num">' + esc(restPhone) + '</span></span><button type="button" class="btn btn-outline btn-sm" id="copy-phone" aria-label="Copy number">Copy</button></div>'; }
+  function otpHTML(){ return '<div class="otp-box"><span class="otp-label">Your OTP code</span><span class="otp-code" id="otp-code">' + esc(code) + '</span><button type="button" class="btn btn-primary btn-block" id="copy-otp">Copy OTP</button></div>'; }
+  function render(){
+    if (status === 'done') {
+      main.innerHTML = otpHTML() +
+        '<a class="btn btn-primary btn-block done-btn" id="done-btn" href="/">Done</a>' +
+        '<p class="muted center thanks-line">Thanks for visiting website.</p>' +
+        phoneHTML();
+      stop();
+      // Go back to the home page by itself so the user can buy another number
+      if (!redirectTimer) redirectTimer = setTimeout(function(){ window.location.href = '/'; }, 4000);
+      return;
+    }
+    if (status === 'expired') {
+      main.innerHTML = '<div class="order-end"><div class="order-end-icon">⏰</div><h2>Number expired</h2><p class="muted">No SMS came in 20 minutes. Rs ' + price.toFixed(2) + ' was returned to your wallet.</p><a class="btn btn-primary btn-block" href="/wallet">Open wallet</a><a class="btn btn-outline btn-block" href="' + esc(repeatUrl) + '">Repeat Order</a></div>';
+      stop(); return;
+    }
+    if (status === 'cancelled') {
+      main.innerHTML = '<div class="order-end"><div class="order-end-icon">↩</div><h2>Order cancelled</h2><p class="muted">Rs ' + price.toFixed(2) + ' was returned to your wallet.</p><a class="btn btn-primary btn-block" href="/wallet">Open wallet</a><a class="btn btn-outline btn-block" href="' + esc(repeatUrl) + '">Repeat Order</a></div>';
+      stop(); return;
+    }
+    var now = Date.now();
+    main.innerHTML = '<p class="muted">Enter this number in the app and wait for the SMS.</p>' +
+      phoneHTML() +
+      '<div class="order-timer"><span>Number expires in</span><b id="time-left">' + fmt(expiresAt - now) + '</b></div>' +
+      '<div class="wait-line"><span class="spinner"></span><span>Waiting for OTP...</span></div>' +
+      '<div class="cancel-box">' +
+      '<div class="order-timer cancel-timer" id="cancel-timer"></div>' +
+      '<button type="button" class="btn btn-danger btn-block" id="cancel-btn" aria-label="Cancel order" disabled>Cancel & Refund</button>' +
+      '</div>' +
+      '<a class="btn btn-outline btn-block" id="repeat-btn" href="' + esc(repeatUrl) + '">Repeat Order</a>' +
+      '<p class="muted center small">Cancel unlocks after 5 minutes. After that you can cancel any time before the OTP arrives. The full amount returns to your wallet.</p>';
+    tick(true);
+  }
+  // Update only the timer text once per second (no full redraw)
+  function tick(force){
+    if (stopped || status !== 'waiting') return;
+    var now = Date.now();
+    var tl = $('time-left'); if (tl) tl.textContent = fmt(expiresAt - now);
+    var rem = canCancelAt - now;
+    var locked = rem > 0;
+    var ct = $('cancel-timer');
+    if (ct) {
+      if (locked) {
+        var t = 'Cancel unlocks in ' + fmt(rem);
+        if (force || ct.textContent !== t) ct.innerHTML = 'Cancel unlocks in <b id="cancel-left">' + fmt(rem) + '</b>';
+        ct.className = 'order-timer cancel-timer';
+      } else {
+        if (force || ct.textContent !== 'Cancel is available') ct.textContent = 'Cancel is available';
+        ct.className = 'order-timer cancel-timer unlocked';
+      }
+    }
+    var btn = $('cancel-btn');
+    if (btn) {
+      var dis = cancelBusy || locked;
+      if (btn.disabled !== dis) btn.disabled = dis;
+      btn.textContent = cancelBusy ? 'Cancelling...' : 'Cancel & Refund';
+    }
+  }
+  function stop(){ stopped = true; if (pollTimer) { clearInterval(pollTimer); pollTimer = null; } if (tickTimer) { clearInterval(tickTimer); tickTimer = null; } }
+  function copyText(text){
+    function done(ok){ if (ok) toast('Copied: ' + text); else toast('Could not copy. Select the number and copy it.', true); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+    } else {
+      var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+      t.remove(); done(ok);
+    }
+  }
+  function poll(){
+    if (stopped) return;
+    fetch('/order/' + id + '/status', { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
+      .then(function(x){
+        if (!x.ok || !x.d || x.d.error) return;
+        var d = x.d, was = status;
+        if (d.phone) phone = d.phone;
+        status = d.status || status; code = d.code || code;
+        var sNow = Number(d.serverNow) || Date.now();
+        var eIn = d.expiresAt != null ? Math.max(0, Number(d.expiresAt) - sNow) : Math.max(0, Number(d.expiresInMs) || 0);
+        var cIn = d.cancelAt != null ? Math.max(0, Number(d.cancelAt) - sNow) : Math.max(0, Number(d.canCancelInMs) || 0);
+        if (status === 'waiting') {
+          expiresAt = Date.now() + eIn;
+          canCancelAt = Date.now() + cIn;
+        }
+        if (status !== was || status !== 'waiting') render(); else tick();
+      })
+      .catch(function(){ /* try again on the next poll */ });
+  }
+  function cancel(){
+    if (cancelBusy || status !== 'waiting') return;
+    if (Date.now() < canCancelAt) { toast('Cancel unlocks in ' + fmt(canCancelAt - Date.now()) + '.', true); tick(true); return; }
+    cancelBusy = true; tick();
+    toast('Cancelling your number...');
+    fetch('/order/' + id + '/cancel', { method: 'POST', headers: { 'Accept': 'application/json', 'X-Requested-With': 'fetch' }, cache: 'no-store' })
+      .then(function(r){ return r.text().then(function(txt){ var d = null; try { d = JSON.parse(txt); } catch (e) {} return { ok: r.ok && !r.redirected, http: r.status, d: d }; }); })
+      .then(function(x){
+        cancelBusy = false;
+        var d = x.d || {};
+        if (d.ok) {
+          status = 'cancelled';
+          toast('Order cancelled. Rs ' + price.toFixed(2) + ' was returned to your wallet.');
+          render();
+          return;
+        }
+        if (d.status === 'done' || d.status === 'expired' || d.status === 'cancelled') {
+          status = d.status; if (d.code) code = d.code;
+          render();
+          toast(d.error || 'This order can no longer be cancelled.', true);
+          return;
+        }
+        render();
+        // Show the real reason from the server / SastaSMS, never a blind generic line
+        var why = d.error || (x.d ? 'Cancel failed (HTTP ' + x.http + '). No money was refunded. Please try again.' : 'Unexpected reply from the server (HTTP ' + x.http + '). No money was refunded. Please try again.');
+        toast(why, true);
+        poll();
+      })
+      .catch(function(e){
+        cancelBusy = false; render();
+        toast('Could not reach the server: ' + ((e && e.message) ? e.message : 'network error') + '. No money was refunded. Please try again.', true);
+      });
+  }
+  main.addEventListener('click', function(e){
+    if (e.target.closest('#copy-phone')) copyText(fullPhone);
+    else if (e.target.closest('#copy-otp')) copyText(code || '');
+    else if (e.target.closest('#cancel-btn')) cancel();
+  });
+  render();
+  if (!stopped) {
+    pollTimer = setInterval(poll, 3000);
+    tickTimer = setInterval(function(){ tick(); }, 1000);
+    poll();
+  }
+})();
+</script>`));
+});
+
+// ---------- My orders ----------
+
+// All orders of this user, newest first. Each card shows the app icon and name.
+app.get('/orders', needLogin, (req, res) => {
+  const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(req.session.userId);
+  const STATUS_LABEL = { waiting: 'Waiting for OTP', done: 'OTP received', cancelled: 'Cancelled & refunded', expired: 'Expired & refunded' };
+  const list = rows.map(o => {
+    const sm = serviceMeta(o.service);
+    const cm = countryMeta(o.country);
+    const ph = splitPhone(o.phone, o.country);
+    const repeatUrl = '/?service=' + encodeURIComponent(o.service) + '&country=' + encodeURIComponent(o.country);
+    const st = STATUS_LABEL[o.status] || o.status;
+    return `<article class="order-row card">
+<div class="order-app-head">
+${appLogoChip(sm, 'order-app-icon')}
+<div class="order-app-info"><span class="order-app-name">${esc(sm.name)}</span><span class="order-app-sub">Order #${o.id} · ${esc(cm.flag)} ${esc(cm.name)} · ${esc(shortDate(createdMs(o)))}</span></div>
+<span class="order-badge st-${esc(o.status)}">${esc(st)}</span>
+</div>
+<div class="order-row-info">
+<span class="order-phone-wrap"><span class="order-phone">${ph.dial ? esc(ph.dial) + ' ' : ''}${esc(ph.number)}</span><button type="button" class="btn btn-outline btn-sm copy-num" data-copy="${esc((ph.dial || '') + ph.number)}" aria-label="Copy number">Copy</button></span>
+<span class="order-price">Rs ${Number(o.price).toFixed(2)}</span>
+</div>
+<div class="order-row-actions">
+<a class="btn btn-primary btn-sm" href="/order/${o.id}">View order</a>
+<a class="btn btn-outline btn-sm" href="${repeatUrl}">Repeat Order</a>
+</div>
+</article>`;
+  }).join('');
+  res.send(page(req, 'OTP Wala - My orders', `<div class="orders-head"><h2>My orders</h2><span class="muted">${rows.length ? rows.length + (rows.length === 1 ? ' order' : ' orders') : ''}</span></div>
+${rows.length ? '<div class="orders-list">' + list + '</div>' : `<section class="card admin-empty"><h3>No orders yet.</h3><p class="muted">Buy a number from the home page. Your orders will show here with the app name and icon.</p><a class="btn btn-primary btn-block" href="/">Buy a number</a></section>`}
+<a class="btn btn-outline btn-block admin-shop-link" href="/">Back to home</a>
+<script>
+document.addEventListener('click', function(e){
+  var b = e.target.closest ? e.target.closest('.copy-num') : null;
+  if (!b) return;
+  var text = b.getAttribute('data-copy') || '';
+  function done(ok){ b.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(function(){ b.textContent = 'Copy'; }, 1500); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+  } else {
+    var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
+    var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
+    t.remove(); done(ok);
+  }
+});
+</script>`));
+});
+
+// ---------- Wallet ----------
+
+const DEP_STATUS = { pending: 'Pending approval', approved: 'Approved', rejected: 'Rejected' };
+const WALLET_ORDER_STATUS = { waiting: 'Waiting for OTP', done: 'OTP received', cancelled: 'Cancelled & refunded', expired: 'Expired & refunded' };
+
+function walletDepositRow(d, undoneIds) {
+  const st = DEP_STATUS[d.status] || d.status;
+  const undone = !!(undoneIds && undoneIds.has(d.id));
+  const added = d.status === 'approved';
+  return `<article class="wallet-hist-row dep-${esc(d.status)}">
+<div class="wallet-hist-top"><span class="wallet-hist-amt ${added ? 'dep' : 'spend'}">${added ? '+ ' : ''}Rs ${Number(d.amount).toFixed(2)}</span><span class="wallet-badge dep-${esc(d.status)}">${esc(st)}</span></div>
+<div class="wallet-hist-sub"><span>${depositDate(d.created_at)}</span><span>UTR: ${esc(d.utr)}</span>${undone ? '<span class="wallet-badge dep-rejected">Undone by admin</span>' : ''}${d.screenshot ? `<a href="/deposit-shot/${d.id}" target="_blank" rel="noopener">View screenshot</a>` : ''}</div>
+${undone ? '<div class="wallet-hist-sub"><span>This money was added, then taken back by admin. It is not in your balance.</span></div>' : ''}
+${d.status === 'pending' ? '<div class="wallet-hist-sub"><span>Not added yet. Money joins your wallet after admin approval.</span></div>' : ''}
+${d.status === 'rejected' && !undone ? '<div class="wallet-hist-sub"><span>Rejected. This money was not added to your wallet.</span></div>' : ''}
+</article>`;
+}
+
+function walletAdjRow(a) {
+  const amt = Number(a.amount) || 0;
+  return `<article class="wallet-hist-row">
+<div class="wallet-hist-top"><span class="wallet-hist-amt ${amt >= 0 ? 'dep' : 'spend'}">${amt >= 0 ? '+' : '-'} Rs ${Math.abs(amt).toFixed(2)}</span><span class="wallet-badge dep-${amt >= 0 ? 'approved' : 'rejected'}">${amt >= 0 ? 'Added' : 'Deducted'} by admin</span></div>
+<div class="wallet-hist-sub"><span>${depositDate(a.created_at)}</span><span>${esc(a.reason)}</span></div>
+</article>`;
+}
+
+function walletSpendRow(o) {
+  const sm = serviceMeta(o.service);
+  const cm = countryMeta(o.country);
+  const ph = splitPhone(o.phone, o.country);
+  const st = WALLET_ORDER_STATUS[o.status] || o.status;
+  const num = (ph.dial ? ph.dial + ' ' : '') + ph.number;
+  return `<article class="wallet-hist-row">
+<div class="wallet-hist-top">
+<span class="wallet-hist-app">${appLogoChip(sm, 'wallet-hist-icon')}<span class="wallet-hist-app-text"><b>${esc(sm.name)}</b><span class="wallet-hist-country">${esc(cm.flag)} ${esc(cm.name)}</span></span></span>
+<span class="wallet-hist-amt spend">- Rs ${Number(o.price).toFixed(2)}</span>
+</div>
+<div class="wallet-hist-sub"><span>Order #${o.id}</span><span>${esc(num)}</span><span>${esc(shortDate(createdMs(o)))}</span></div>
+<div class="wallet-hist-sub"><span class="order-badge st-${esc(o.status)}">${esc(st)}</span>${o.refunded ? '<span class="wallet-refund">Money returned to wallet</span>' : ''}<a href="/order/${o.id}">View order</a></div>
+</article>`;
+}
+
+app.get('/wallet', needLogin, (req, res) => {
+  const u = db.prepare('SELECT balance FROM users WHERE id=?').get(req.session.userId);
+  const deposits = db.prepare('SELECT * FROM deposits WHERE user_id = ? ORDER BY id DESC').all(req.session.userId);
+  const orders = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 200').all(req.session.userId);
+  const adjustments = db.prepare('SELECT * FROM wallet_adjustments WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(req.session.userId);
+  const pending = deposits.filter(d => d.status === 'pending');
+  const undoneIds = new Set();
+  for (const a of adjustments) {
+    const m = /^Deposit #(\d+) undone by admin/.exec(a.reason || '');
+    if (m) undoneIds.add(Number(m[1]));
+  }
+  const totalAdded = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM deposits WHERE user_id=? AND status='approved'").get(req.session.userId).s;
+  const totalSpent = db.prepare('SELECT COALESCE(SUM(price),0) AS s FROM orders WHERE user_id=? AND refunded=0').get(req.session.userId).s;
+  const adjHtml = adjustments.length
+    ? '<div class="wallet-hist-list">' + adjustments.map(walletAdjRow).join('') + '</div>'
+    : '<p class="muted">No wallet adjustments yet.</p>';
+  const pendingHtml = pending.length
+    ? '<div class="wallet-hist-list">' + pending.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>'
+    : '<p class="muted">No deposit is waiting for approval.</p>';
+  const depHtml = deposits.length
+    ? '<div class="wallet-hist-list">' + deposits.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>'
+    : '<p class="muted">No deposits yet.</p>';
+  const spendHtml = orders.length
+    ? '<div class="wallet-hist-list">' + orders.map(walletSpendRow).join('') + '</div>'
+    : '<p class="muted">No spending yet.</p>';
+  res.send(page(req, 'OTP Wala - Wallet', `<section class="card wallet-bal-card">
+<div class="wallet-bal-label">Wallet balance</div>
+<div class="wallet-bal">Rs ${Number(u.balance).toFixed(2)}</div>
+<div class="wallet-bal-line"><span>Total added: <b>Rs ${Number(totalAdded).toFixed(2)}</b></span><span>Total spent: <b>Rs ${Number(totalSpent).toFixed(2)}</b></span></div>
+</section>
+
+<section class="card" id="deposit-history">
+<div class="section-head"><h2>Deposit history</h2><span class="muted">${deposits.length ? deposits.length + (deposits.length === 1 ? ' deposit' : ' deposits') : ''}</span></div>
+${depHtml}
+</section>
+
+<section class="card">
+<h2>Add money to wallet</h2>
+<div class="qr-wrap"><img src="/qr.png" alt="UPI QR"></div>
+<div class="upi-box">
+<p class="upi-row"><span>UPI ID</span><b>${esc(process.env.UPI_ID)}</b></p>
+<p class="upi-row"><span>Name</span><b>${esc(process.env.UPI_NAME)}</b></p>
+</div>
+<p class="muted">Pay first, then upload the payment screenshot and enter the UTR number.</p>
+<form method="post" action="/deposit" class="form" id="deposit-form">
+<input class="input" name="amount" type="number" min="10" step="1" placeholder="Amount paid (Rs)" required>
+<label class="field-label" for="shot">Payment screenshot (any image: JPG, PNG, WEBP, HEIC, GIF, BMP)</label>
+<input class="input file-input" id="shot" type="file" accept="image/*" required>
+<input type="hidden" name="screenshot" id="screenshot-data">
+<div id="shot-preview" class="shot-preview" hidden><img id="shot-img" alt="Payment screenshot preview"></div>
+<div id="deposit-err" class="err" hidden></div>
+<label class="field-label" for="utr">UTR number (numbers only, 8 to 12 digits)</label>
+<input class="input" name="utr" id="utr" inputmode="numeric" pattern="[0-9]{8,12}" minlength="8" maxlength="12" placeholder="12 digit UTR / transaction ID" autocomplete="off" required>
+<button class="btn btn-primary btn-block" id="deposit-submit">Submit</button>
+</form>
+<a class="btn btn-outline btn-block" href="/">Home</a>
+</section>
+<script>
+(function(){
+  var file = document.getElementById('shot'), hidden = document.getElementById('screenshot-data');
+  var preview = document.getElementById('shot-preview'), img = document.getElementById('shot-img');
+  var err = document.getElementById('deposit-err'), form = document.getElementById('deposit-form');
+  var utr = document.getElementById('utr');
+  function say(m){ if(!m){ err.hidden = true; err.textContent=''; return; } err.hidden = false; err.textContent = m; }
+  // Any image is accepted. The browser makes it small (max 1600px, JPEG under 1 MB) before upload.
+  function readOriginal(f, cb){
+    var reader = new FileReader();
+    reader.onload = function(){ cb(String(reader.result || '')); };
+    reader.onerror = function(){ cb(''); };
+    reader.readAsDataURL(f);
+  }
+  function shrinkImage(f, cb){
+    var url = URL.createObjectURL(f);
+    var im = new Image();
+    im.onload = function(){
+      try {
+        var w = im.naturalWidth || im.width, h = im.naturalHeight || im.height;
+        var scale = Math.min(1, 1600 / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale)), ch = Math.max(1, Math.round(h * scale));
+        var c = document.createElement('canvas'); c.width = cw; c.height = ch;
+        var ctx = c.getContext('2d');
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cw, ch);
+        ctx.drawImage(im, 0, 0, cw, ch);
+        URL.revokeObjectURL(url);
+        var q = 0.85, data = '';
+        for (var i = 0; i < 7; i++) {
+          data = c.toDataURL('image/jpeg', q);
+          var bytes = Math.round((data.length - data.indexOf(',') - 1) * 3 / 4);
+          if (bytes < 1024 * 1024 || q <= 0.4) break;
+          q -= 0.1;
+        }
+        cb(data);
+      } catch (e) { URL.revokeObjectURL(url); readOriginal(f, cb); }
+    };
+    im.onerror = function(){ URL.revokeObjectURL(url); readOriginal(f, cb); };
+    im.src = url;
+  }
+  file.addEventListener('change', function(){
+    say('');
+    var f = file.files && file.files[0];
+    hidden.value = '';
+    if (!f) { preview.hidden = true; img.removeAttribute('src'); return; }
+    try { img.src = URL.createObjectURL(f); preview.hidden = false; } catch (e) { preview.hidden = true; }
+    shrinkImage(f, function(data){
+      if (!data) { say('Could not read this file. Please choose the image again.'); return; }
+      hidden.value = data;
+      img.src = data;
+      preview.hidden = false;
+    });
+  });
+  utr.addEventListener('input', function(){ var v = utr.value.replace(/[^0-9]/g, '').slice(0, 12); if (v !== utr.value) utr.value = v; });
+  form.addEventListener('submit', function(e){
+    var f = file.files && file.files[0];
+    if (!f) { e.preventDefault(); say('Please choose a payment screenshot.'); return; }
+    if (!hidden.value) { e.preventDefault(); say('Please wait, the screenshot is still loading. Try again in a second.'); return; }
+    var v = utr.value.replace(/[^0-9]/g, '');
+    if (v.length < 8 || v.length > 12) { e.preventDefault(); say('Enter a valid UTR number (8 to 12 digits, numbers only).'); return; }
+  });
+})();
+</script>
+</section>
+
+<section class="card" id="pending-history">
+<div class="section-head"><h2>Pending deposits</h2><span class="muted">${pending.length ? pending.length + ' waiting for approval' : ''}</span></div>
+${pendingHtml}
+</section>
+
+<section class="card" id="spend-history">
+<div class="section-head"><h2>Spend history</h2><span class="muted">${orders.length ? orders.length + (orders.length === 1 ? ' order' : ' orders') : ''}</span></div>
+${spendHtml}
+</section>
+
+<section class="card" id="adjustment-history">
+<div class="section-head"><h2>Wallet adjustments</h2><span class="muted">${adjustments.length ? adjustments.length + (adjustments.length === 1 ? ' entry' : ' entries') : ''}</span></div>
+${adjHtml}
+</section>`));
+});
+
+// Screenshot of a deposit: only the owner and the admin can open it
+app.get('/deposit-shot/:id', (req, res) => {
+  if (!req.session.userId && !req.session.isAdmin) return res.redirect('/login');
+  const d = db.prepare('SELECT * FROM deposits WHERE id = ?').get(req.params.id);
+  if (!d || !d.screenshot || (!req.session.isAdmin && d.user_id !== req.session.userId)) return res.status(404).send('Not found');
+  const file = path.join(UPLOAD_DIR, path.basename(d.screenshot));
+  if (!fs.existsSync(file)) return res.status(404).send('Not found');
+  res.sendFile(file);
+});
+
+app.post('/deposit', needLogin, (req, res) => {
+  const amount = Number(req.body.amount);
+  const utr = String(req.body.utr || '').trim();
+  const shot = String(req.body.screenshot || '');
+  const back = (m, isErr) => res.send(page(req, 'OTP Wala', `<section class="card auth-card"><h2>Wallet</h2><p class="${isErr ? 'err' : 'ok'}">${esc(m)}</p><a class="btn btn-outline btn-block" href="/wallet">Back</a></section>`));
+  if (!(amount >= 10)) return back('Check the amount and transaction ID.', true);
+  if (!/^\d{8,12}$/.test(utr)) return back('Enter a valid UTR number (8 to 12 digits, numbers only).', true);
+  // Accept any image type: jpg, jpeg, png, webp, heic, gif, bmp and more
+  const m = shot.match(/^data:image\/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!shot || !m) return back('Please choose a payment screenshot.', true);
+  const type = m[1].toLowerCase();
+  const EXT = { jpeg: 'jpg', jpg: 'jpg', png: 'png', webp: 'webp', heic: 'heic', heif: 'heic', gif: 'gif', bmp: 'bmp' };
+  const ext = EXT[type] || type.replace(/[^a-z0-9]/g, '').slice(0, 5) || 'img';
+  const buf = Buffer.from(m[2], 'base64');
+  if (!buf.length) return back('Please choose a payment screenshot.', true);
+  if (buf.length > 25 * 1024 * 1024) return back('Screenshot is too big. Please try again.', true);
+  const name = 'deposit-' + req.session.userId + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext;
+  const full = path.join(UPLOAD_DIR, name);
+  try {
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+    fs.writeFileSync(full, buf);
+  } catch (e) {
+    return back('Could not save the screenshot. Please try again.', true);
+  }
+  try {
+    db.prepare('INSERT INTO deposits (user_id, amount, utr, screenshot) VALUES (?,?,?,?)').run(req.session.userId, amount, utr, 'uploads/' + name);
+  } catch {
+    try { fs.unlinkSync(full); } catch (e) {}
+    return back('This transaction ID was already submitted.', true);
+  }
+  back('Your money will be added to your wallet within 12 hours.');
+});
+
+// ---------- Admin ----------
+
+const ADMIN = process.env.ADMIN_PATH;
+const needAdmin = (req, res, next) => req.session.isAdmin ? next() : res.redirect(ADMIN);
+
+// Friendly admin entry: only ever shows the password box, then lands on the real panel
+app.get('/admin', (req, res) => {
+  if (req.session.isAdmin) return res.redirect(ADMIN);
+  res.send(page(req, 'OTP Wala Admin', `<section class="card auth-card"><h2>Admin login</h2>
+<p class="muted">Enter the admin password to open pending payments.</p>
+<form method="post" action="/admin" class="form">
+<input class="input" name="password" type="password" placeholder="Admin password" autocomplete="current-password" required><button class="btn btn-primary btn-block">Open</button></form>
+<p class="auth-back"><a href="/">← Back to shop</a></p></section>`));
+});
+
+app.post('/admin', authLimiter, (req, res) => {
+  if (req.body.password && req.body.password === process.env.ADMIN_PASSWORD) {
+    req.session.isAdmin = true;
+    return res.redirect(ADMIN);
+  }
+  res.redirect('/admin');
+});
+
+// Deposit time from SQLite (UTC) as a short readable date in Indian time
+function depositDate(t) {
+  const d = new Date(String(t || '').replace(' ', 'T') + 'Z');
+  if (isNaN(d)) return esc(t);
+  return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+// Start of today / this month in Indian time, as epoch milliseconds
+function istDayStartMs(now) {
+  const IST = 5.5 * 3600 * 1000;
+  const d = new Date(now + IST);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - IST;
+}
+function istMonthStartMs(now) {
+  const IST = 5.5 * 3600 * 1000;
+  const d = new Date(now + IST);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1) - IST;
+}
+
+function adminDepositCard(d, actionsHtml) {
+  return `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-amt">Rs ${d.amount}</span><span class="deposit-date">${depositDate(d.created_at)}</span></div>
+<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email">${esc(d.email)}</span></div>
+<div class="deposit-field"><span class="deposit-label">UTR</span><span class="deposit-utr">${esc(d.utr)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Payment screenshot</span>${d.screenshot ? `<a class="deposit-shot-link" href="/deposit-shot/${d.id}" target="_blank" rel="noopener"><img class="deposit-shot" src="/deposit-shot/${d.id}" alt="Payment screenshot"></a><a class="deposit-shot-open" href="/deposit-shot/${d.id}" target="_blank" rel="noopener">Open full screenshot</a>` : '<span class="muted">No screenshot (old request)</span>'}</div>
+${actionsHtml}</article>`;
+}
+
+app.get(ADMIN, (req, res) => {
+  if (!req.session.isAdmin) return res.send(page(req, 'OTP Wala Admin - Login', `<section class="card auth-card"><h2>Admin login</h2>
+<p class="muted">Enter the admin password to open pending payments.</p>
+<form method="post" action="${ADMIN}" class="form">
+<input class="input" name="password" type="password" placeholder="Admin password" autocomplete="current-password" required><button class="btn btn-primary btn-block">Open</button></form></section>`, { admin: true }));
+  const now = Date.now();
+  const dayStart = istDayStartMs(now);
+  const monthStart = istMonthStartMs(now);
+  const rows = db.prepare(`SELECT d.*, u.email FROM deposits d JOIN users u ON u.id=d.user_id WHERE d.status='pending' ORDER BY d.id`).all();
+  const approved = db.prepare(`SELECT d.*, u.email FROM deposits d JOIN users u ON u.id=d.user_id WHERE d.status='approved' ORDER BY d.id DESC LIMIT 30`).all();
+  const resetReqs = db.prepare(`SELECT r.*, u.name, u.email FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.status='pending' ORDER BY r.id DESC`).all();
+  const users = db.prepare('SELECT id, name, email, balance, last_seen FROM users ORDER BY id DESC LIMIT 100').all();
+  const recentAdj = db.prepare(`SELECT a.*, u.email FROM wallet_adjustments a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 15`).all();
+  const stats = {
+    users: db.prepare('SELECT COUNT(*) c FROM users').get().c,
+    buyersToday: db.prepare('SELECT COUNT(DISTINCT user_id) c FROM orders WHERE created_at >= ?').get(dayStart).c,
+    online: db.prepare('SELECT COUNT(*) c FROM users WHERE last_seen >= ?').get(now - 5 * 60 * 1000).c,
+    soldToday: db.prepare('SELECT COUNT(*) c FROM orders WHERE created_at >= ? AND refunded = 0').get(dayStart).c,
+    soldMonth: db.prepare('SELECT COUNT(*) c FROM orders WHERE created_at >= ? AND refunded = 0').get(monthStart).c
+  };
+  const onlineCheck = now - 5 * 60 * 1000;
+  res.send(page(req, 'OTP Wala Admin', `${req.query.pwreset === '1' ? '<section class="card admin-summary"><p class="ok">Password updated. The old password no longer works. Tell the user the new password on WhatsApp.</p></section>' : req.query.pwreset === 'short' ? '<section class="card admin-summary"><p class="err">Password must be at least 8 characters. Please try again.</p></section>' : ''}
+<section class="admin-stats">
+<div class="admin-stat"><span class="admin-stat-num">${stats.users}</span><span class="admin-stat-label">Total users</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${stats.buyersToday}</span><span class="admin-stat-label">Bought today</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${stats.online}</span><span class="admin-stat-label">Online now (5 min)</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${stats.soldToday}</span><span class="admin-stat-label">Numbers sold today</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${stats.soldMonth}</span><span class="admin-stat-label">Numbers sold this month</span></div>
+</section>
+
+<section class="card admin-summary">
+<div class="admin-head"><h2>Pending payments</h2><span class="admin-count">${rows.length ? rows.length + ' waiting' : 'All clear'}</span></div>
+<p class="admin-note">Confirm only after you see the money in your own UPI app.</p>
+</section>
+` +
+    (rows.length ? `<div class="deposit-list">` + rows.map(d => adminDepositCard(d, `<form method="post" action="${ADMIN}/deposit/${d.id}" class="deposit-actions">
+<button class="btn btn-primary" name="do" value="approve">Confirm</button>
+<button class="btn btn-danger" name="do" value="reject">Reject</button>
+</form>`)).join('') + `</div>`
+      : `<section class="card admin-empty"><div class="admin-empty-icon">✓</div><h3>Nothing pending.</h3><p class="muted">New payment requests will show up here.</p></section>`) +
+    `
+<section class="card admin-summary" id="password-reset-requests">
+<div class="admin-head"><h2>Password reset requests</h2><span class="admin-count">${resetReqs.length ? resetReqs.length + ' waiting' : 'None'}</span></div>
+<p class="admin-note">User forgot the password? Set a new password here (8 or more characters), then tell it to the user on WhatsApp. The old password stops working.</p>
+</section>
+` +
+    (resetReqs.length ? `<div class="deposit-list">` + resetReqs.map(r => `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-email">${esc(r.name)}</span><span class="deposit-date">${depositDate(r.created_at)}</span></div>
+<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email">${esc(r.email)}</span></div>
+<form method="post" action="${ADMIN}/reset-requests/${r.id}" class="deposit-actions adjust-form">
+<input class="input" name="password" type="text" minlength="8" placeholder="New password (8+ characters)" autocomplete="off" required>
+<button class="btn btn-primary">Set new password</button>
+</form>
+<a class="btn btn-outline admin-wa-btn" href="${WA_HELP}" target="_blank" rel="noopener">Open WhatsApp to tell the user</a>
+</article>`).join('') + `</div>`
+      : `<section class="card admin-empty"><h3>No password reset requests.</h3></section>`) +
+    `
+<section class="card admin-summary">
+<div class="admin-head"><h2>Approved deposits</h2><span class="admin-count">${approved.length ? approved.length + ' shown' : 'None'}</span></div>
+<p class="admin-note">Approved by mistake? Undo / Reject takes the money back from the user's wallet once and marks the deposit rejected.</p>
+</section>
+` +
+    (approved.length ? `<div class="deposit-list">` + approved.map(d => adminDepositCard(d, `<form method="post" action="${ADMIN}/deposit/${d.id}" class="deposit-actions">
+<button class="btn btn-danger" name="do" value="undo">Undo / Reject</button>
+</form>`)).join('') + `</div>`
+      : `<section class="card admin-empty"><h3>No approved deposits.</h3></section>`) +
+    `
+<section class="card admin-summary">
+<div class="admin-head"><h2>User wallets</h2><span class="admin-count">${users.length} users</span></div>
+<p class="admin-note">Add or subtract any amount with a reason (for example -35). The user sees it in wallet history.</p>
+</section>
+<div class="deposit-list">
+` + users.map(u => `<article class="deposit-item admin-user">
+<div class="deposit-top"><span class="deposit-email">${esc(u.email)}</span><span class="deposit-amt">Rs ${Number(u.balance).toFixed(2)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Name</span><span class="deposit-utr">${esc(u.name)} · ${u.last_seen >= onlineCheck ? 'online now' : 'offline'}</span></div>
+<form method="post" action="${ADMIN}/user/${u.id}/adjust" class="deposit-actions adjust-form">
+<input class="input" name="amount" type="number" step="0.01" placeholder="e.g. -35" required>
+<input class="input" name="reason" placeholder="Reason" required>
+<button class="btn btn-primary">Adjust</button>
+</form></article>`).join('') + `
+</div>
+
+<section class="card admin-summary">
+<div class="admin-head"><h2>Recent wallet adjustments</h2><span class="admin-count">${recentAdj.length ? recentAdj.length + ' shown' : 'None'}</span></div>
+</section>
+` +
+    (recentAdj.length ? `<div class="deposit-list">` + recentAdj.map(a => `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-amt">${a.amount > 0 ? '+' : ''} Rs ${Number(a.amount).toFixed(2)}</span><span class="deposit-date">${depositDate(a.created_at)}</span></div>
+<div class="deposit-field"><span class="deposit-label">User</span><span class="deposit-email">${esc(a.email)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Reason</span><span class="deposit-utr">${esc(a.reason)}</span></div>
+</article>`).join('') + `</div>`
+      : '') +
+    `<a class="btn btn-outline btn-block admin-shop-link" href="/">← Back to shop</a>`, { admin: true }));
+});
+
+app.post(ADMIN, authLimiter, (req, res) => {
+  if (req.body.password && req.body.password === process.env.ADMIN_PASSWORD) req.session.isAdmin = true;
+  res.redirect(ADMIN);
+
+});
+
+app.post(ADMIN + '/deposit/:id', needAdmin, (req, res) => {
+  if (req.body.do === 'undo') {
+    // Undo an approved deposit: take the money back once and mark it rejected
+    db.transaction(() => {
+      const d = db.prepare("SELECT * FROM deposits WHERE id=? AND status='approved'").get(req.params.id);
+      if (!d) return;
+      db.prepare("UPDATE deposits SET status='rejected' WHERE id=?").run(d.id);
+      db.prepare('UPDATE users SET balance = balance - ? WHERE id=?').run(d.amount, d.user_id);
+      db.prepare('INSERT INTO wallet_adjustments (user_id, amount, reason) VALUES (?,?,?)').run(d.user_id, -d.amount, 'Deposit #' + d.id + ' undone by admin');
+    })();
+    return res.redirect(ADMIN);
+  }
+  db.transaction(() => {
+    const d = db.prepare("SELECT * FROM deposits WHERE id=? AND status='pending'").get(req.params.id);
+    if (!d) return; // already handled: never add money twice
+    const ok = req.body.do === 'approve';
+    db.prepare('UPDATE deposits SET status=? WHERE id=?').run(ok ? 'approved' : 'rejected', d.id);
+    if (ok) db.prepare('UPDATE users SET balance=balance+? WHERE id=?').run(d.amount, d.user_id);
+  })();
+  res.redirect(ADMIN);
+});
+
+// Admin sets a new password for a forgot-password request. The old password stops working.
+app.post(ADMIN + '/reset-requests/:id', needAdmin, (req, res) => {
+  const pw = String(req.body.password || '');
+  if (pw.length < 8) return res.redirect(ADMIN + '?pwreset=short#password-reset-requests');
+  db.transaction(() => {
+    const r = db.prepare("SELECT * FROM password_resets WHERE id=? AND status='pending'").get(req.params.id);
+    if (!r) return;
+    const u = db.prepare('SELECT id FROM users WHERE id=?').get(r.user_id);
+    if (!u) return;
+    db.prepare('UPDATE users SET password_hash=? WHERE id=?').run(bcrypt.hashSync(pw, 12), u.id);
+    db.prepare("UPDATE password_resets SET status='done', done_at=CURRENT_TIMESTAMP WHERE id=?").run(r.id);
+  })();
+  res.redirect(ADMIN + '?pwreset=1#password-reset-requests');
+});
+
+// Add or subtract any amount from a user's wallet, with a reason.
+// The change is saved in wallet_adjustments and shows in the user's wallet history.
+app.post(ADMIN + '/user/:id/adjust', needAdmin, (req, res) => {
+  const delta = Number(req.body.amount);
+  const reason = String(req.body.reason || '').trim();
+  const u = db.prepare('SELECT id FROM users WHERE id = ?').get(req.params.id);
+  if (u && Number.isFinite(delta) && delta !== 0 && reason) {
+    db.transaction(() => {
+      db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(delta, u.id);
+      db.prepare('INSERT INTO wallet_adjustments (user_id, amount, reason) VALUES (?,?,?)').run(u.id, delta, reason.slice(0, 200));
+    })();
+  }
+  res.redirect(ADMIN);
+});
+
+// ---------- Admin: customers ----------
+
+// Date and time from epoch milliseconds (Indian time)
+function seenDate(ms) {
+  const n = Number(ms) || 0;
+  if (!n) return 'Never';
+  const d = new Date(n);
+  if (isNaN(d)) return 'Never';
+  return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
+}
+
+// All customers with wallet, orders and online status. Search by name, email or order phone.
+app.get('/admin/customers', needAdmin, (req, res) => {
+  const q = String(req.query.q || '').trim();
+  const now = Date.now();
+  const onlineCheck = now - 5 * 60 * 1000;
+  const totalUsers = db.prepare('SELECT COUNT(*) c FROM users').get().c;
+  const onlineNow = db.prepare('SELECT COUNT(*) c FROM users WHERE last_seen >= ?').get(onlineCheck).c;
+  const base = `SELECT u.id, u.name, u.email, u.balance, u.last_seen, u.created_at,
+    (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_total,
+    (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND o.status = 'done') AS orders_done,
+    (SELECT COALESCE(SUM(o.price),0) FROM orders o WHERE o.user_id = u.id AND o.refunded = 0) AS spent
+    FROM users u`;
+  let users;
+  if (q) {
+    const like = '%' + q.replace(/[\\%_]/g, c => '\\' + c) + '%';
+    users = db.prepare(base + ` WHERE u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM orders o WHERE o.user_id = u.id AND o.phone LIKE ? ESCAPE '\\') ORDER BY u.id DESC`).all(like, like, like);
+  } else {
+    users = db.prepare(base + ' ORDER BY u.id DESC').all();
+  }
+  const rowsHtml = users.map(u => {
+    const online = u.last_seen >= onlineCheck;
+    return `<tr class="cust-row" onclick="location.href='/admin/customers/${u.id}'">
+<td><a class="cust-name-link" href="/admin/customers/${u.id}">${esc(u.name)}</a><span class="cust-id">#${u.id}</span></td>
+<td class="cust-email">${esc(u.email)}</td>
+<td class="cust-num">Rs ${Number(u.balance).toFixed(2)}</td>
+<td class="cust-num">${u.orders_total}${u.orders_done ? ` <span class="cust-sub">(${u.orders_done} OTP)</span>` : ''}</td>
+<td class="cust-num">Rs ${Number(u.spent).toFixed(2)}</td>
+<td class="cust-date">${esc(seenDate(u.last_seen))}</td>
+<td><span class="cust-badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></td>
+<td class="cust-date">${esc(depositDate(u.created_at))}</td>
+<td><a class="btn btn-outline btn-sm cust-view" href="/admin/customers/${u.id}">View</a></td>
+</tr>`;
+  }).join('');
+  res.send(page(req, 'OTP Wala Admin - Customers', `<section class="card admin-summary">
+<div class="admin-head"><h2>Customers</h2><span class="admin-count">${totalUsers} total · ${onlineNow} online</span></div>
+<p class="admin-note">Total customers: <b>${totalUsers}</b> · Online now (last 5 minutes): <b>${onlineNow}</b>${q ? ` · Search: <b>${esc(q)}</b> (${users.length} found)` : ''}</p>
+<form method="get" action="/admin/customers" class="cust-search">
+<input class="input" name="q" value="${esc(q)}" placeholder="Search by name, email or phone">
+<button class="btn btn-primary">Search</button>${q ? '<a class="btn btn-outline" href="/admin/customers">Clear</a>' : ''}
+</form>
+</section>
+
+<section class="card">
+${users.length ? `<div class="admin-table-wrap"><table class="cust-table">
+<thead><tr><th>Name</th><th>Email</th><th>Wallet</th><th>Numbers bought</th><th>Total spent</th><th>Last seen</th><th>Status</th><th>Joined</th><th></th></tr></thead>
+<tbody>${rowsHtml}</tbody>
+</table></div>` : `<p class="muted">${q ? 'No customer matches this search.' : 'No customers yet.'}</p>`}
+</section>
+<a class="btn btn-outline btn-block admin-shop-link" href="${esc(process.env.ADMIN_PATH)}">← Back to admin panel</a>`, { admin: true, adminActive: 'customers' }));
+});
+
+// One customer: wallet, orders, deposits and adjustments
+app.get('/admin/customers/:id', needAdmin, (req, res) => {
+  const u = db.prepare('SELECT id, name, email, balance, last_seen, created_at FROM users WHERE id = ?').get(req.params.id);
+  if (!u) return res.send(page(req, 'OTP Wala Admin - Customer', `<section class="card admin-empty"><h3>Customer not found.</h3><a class="btn btn-outline btn-block" href="/admin/customers">← Back to customers</a></section>`, { admin: true, adminActive: 'customers' }));
+  const now = Date.now();
+  const online = u.last_seen >= now - 5 * 60 * 1000;
+  const orders = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(u.id);
+  const deposits = db.prepare('SELECT * FROM deposits WHERE user_id = ? ORDER BY id DESC').all(u.id);
+  const adjustments = db.prepare('SELECT * FROM wallet_adjustments WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(u.id);
+  const undoneIds = new Set();
+  for (const a of adjustments) {
+    const m = /^Deposit #(\d+) undone by admin/.exec(a.reason || '');
+    if (m) undoneIds.add(Number(m[1]));
+  }
+  const doneCount = orders.filter(o => o.status === 'done').length;
+  const totalSpent = orders.filter(o => !o.refunded).reduce((s, o) => s + Number(o.price || 0), 0);
+  const ordersHtml = orders.length ? '<div class="wallet-hist-list">' + orders.map(o => {
+    const sm = serviceMeta(o.service);
+    const cm = countryMeta(o.country);
+    const ph = splitPhone(o.phone, o.country);
+    const num = (ph.dial ? ph.dial + ' ' : '') + ph.number;
+    const st = WALLET_ORDER_STATUS[o.status] || o.status;
+    return `<article class="wallet-hist-row">
+<div class="wallet-hist-top">
+<span class="wallet-hist-app">${appLogoChip(sm, 'wallet-hist-icon')}<span class="wallet-hist-app-text"><b>${esc(sm.name)}</b><span class="wallet-hist-country">${esc(cm.flag)} ${esc(cm.name)}</span></span></span>
+<span class="wallet-hist-amt spend">Rs ${Number(o.price).toFixed(2)}</span>
+</div>
+<div class="wallet-hist-sub"><span>Order #${o.id}</span><span>${esc(num)}</span><span>${esc(shortDate(createdMs(o)))}</span><span class="order-badge st-${esc(o.status)}">${esc(st)}</span>${o.refunded ? '<span class="wallet-refund">Money returned</span>' : ''}</div>
+</article>`;
+  }).join('') + '</div>' : '<p class="muted">No orders yet.</p>';
+  const depHtml = deposits.length ? '<div class="wallet-hist-list">' + deposits.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>' : '<p class="muted">No deposits yet.</p>';
+  const adjHtml = adjustments.length ? '<div class="wallet-hist-list">' + adjustments.map(walletAdjRow).join('') + '</div>' : '<p class="muted">No wallet adjustments yet.</p>';
+  res.send(page(req, 'OTP Wala Admin - ' + u.name, `<section class="card admin-summary">
+<div class="admin-head"><h2>${esc(u.name)} <span class="cust-badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></h2><span class="admin-count">Customer #${u.id}</span></div>
+<p class="admin-note"><b>Email:</b> ${esc(u.email)} · <b>Joined:</b> ${esc(depositDate(u.created_at))} · <b>Last seen:</b> ${esc(seenDate(u.last_seen))}</p>
+</section>
+
+<section class="admin-stats">
+<div class="admin-stat"><span class="admin-stat-num">Rs ${Number(u.balance).toFixed(2)}</span><span class="admin-stat-label">Wallet balance</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${orders.length}</span><span class="admin-stat-label">Numbers bought</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${doneCount}</span><span class="admin-stat-label">OTP received</span></div>
+<div class="admin-stat"><span class="admin-stat-num">Rs ${totalSpent.toFixed(2)}</span><span class="admin-stat-label">Total spent</span></div>
+<div class="admin-stat"><span class="admin-stat-num">${deposits.length}</span><span class="admin-stat-label">Deposits</span></div>
+</section>
+
+<section class="card">
+<div class="section-head"><h2>Orders</h2><span class="muted">${orders.length ? orders.length + (orders.length === 1 ? ' order' : ' orders') : ''}</span></div>
+${ordersHtml}
+</section>
+
+<section class="card">
+<div class="section-head"><h2>Deposit history</h2><span class="muted">${deposits.length ? deposits.length + (deposits.length === 1 ? ' deposit' : ' deposits') : ''}</span></div>
+${depHtml}
+</section>
+
+<section class="card">
+<div class="section-head"><h2>Wallet adjustments</h2><span class="muted">${adjustments.length ? adjustments.length + (adjustments.length === 1 ? ' entry' : ' entries') : ''}</span></div>
+${adjHtml}
+</section>
+<a class="btn btn-outline btn-block admin-shop-link" href="/admin/customers">← Back to customers</a>`, { admin: true, adminActive: 'customers' }));
+});
+
+// Every 15 seconds finish waiting orders past 20 minutes, even if the user
+// closed the page. The refund happens once inside the database transaction.
+let sweeping = false;
+async function sweepOrders() {
+  if (sweeping) return;
+  sweeping = true;
+  try {
+    const rows = db.prepare("SELECT * FROM orders WHERE status='waiting' AND created_at <= ?").all(Date.now() - LIFE_MS + 1000);
+    for (const o of rows) {
+      try { await syncOrder(o); } catch (e) { /* try again on the next sweep */ }
+    }
+  } finally { sweeping = false; }
+}
+setInterval(sweepOrders, 15 * 1000);
+
+const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
+app.listen(PORT, HOST, () => console.log(`Site is running on http://${HOST}:${PORT}`));

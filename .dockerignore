@@ -1,0 +1,8 @@
+node_modules
+.env
+site.db
+site.db-*
+.git
+server.log
+test-buy.sh
+shots
