@@ -169,12 +169,14 @@ const page = (req, title, body, opts = {}) => {
     return `<!doctype html>
 <html lang="en"><head>${head}
 </head><body class="auth-body">
+<div class="auth-shell">
 <div class="auth-wrap">
 <a href="/" class="auth-logo"><span class="auth-logo-icon">${BOLT_SVG}</span><span class="auth-logo-text">SastaNumber</span></a>
 ${body}
-<p class="auth-back"><a href="/">← Back to Homepage</a></p>
 </div>
 ${SITE_FOOTER}
+<p class="auth-back"><a href="/">← Back to Homepage</a></p>
+</div>
 ${WA_FLOAT}
 </body></html>`;
   }

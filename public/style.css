@@ -599,3 +599,56 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
 .site-footer-in a{color:#a5b4fc;font-weight:700}
 .terms-card{line-height:1.75;font-size:15px}
 .terms-card p{margin:0 0 14px;color:#dbe1f5}
+
+/* ---------- Responsive auth layout: one column on phones, two columns on laptop ---------- */
+html,body{overflow-x:hidden}
+img,svg{max-width:100%}
+.auth-body{display:block;min-height:100vh;padding:0;background:radial-gradient(700px 340px at 15% -40px, rgba(139,92,246,.20), transparent 70%),radial-gradient(700px 340px at 90% -60px, rgba(99,102,241,.18), transparent 70%),var(--bg)}
+.auth-shell{display:flex;flex-direction:column;align-items:stretch;gap:18px;width:100%;min-height:100vh;padding:22px 16px 92px}
+.auth-wrap{width:100%;max-width:440px;margin:0 auto}
+.auth-wrap .auth-card{padding:24px 18px;border-radius:20px}
+.auth-card{width:100%;max-width:100%;min-width:0}
+.auth-shell .auth-card .form-group,.auth-shell .auth-card .input-wrap,.auth-shell .auth-card input{width:100%;min-width:0}
+.auth-shell .input-wrap input{padding:13px 14px 13px 42px;font-size:16px}
+.auth-shell .terms-check{font-size:13px}
+.auth-shell .site-footer{width:100%;max-width:440px;margin:0 auto;padding:18px 16px;border:1px solid var(--border);border-radius:18px;background:#11152f;box-shadow:0 1px 4px rgba(0,0,0,.3), 0 10px 26px rgba(0,0,0,.32)}
+.auth-shell .site-footer-in{max-width:none;font-size:12.5px;line-height:1.7}
+.auth-shell .auth-back{margin:0;padding:2px 0 0;text-align:center;font-size:14.5px}
+.auth-shell .auth-back a{display:inline-flex;align-items:center;justify-content:center;min-height:42px;padding:8px 14px;border-radius:10px;color:#c7d2fe;background:#16203a;border:1px solid var(--field-border);font-weight:700}
+.auth-shell .auth-back a:hover{color:#fff;border-color:#7c5cf0}
+.input-wrap input::placeholder{font-size:15px;opacity:1}
+@media (max-width:400px){
+  .auth-shell{padding:16px 12px 96px;gap:16px}
+  .auth-wrap .auth-card{padding:20px 14px;border-radius:18px}
+  .auth-title{font-size:22px}
+  .auth-sub{font-size:14px;margin-bottom:16px}
+  .auth-shell .site-footer{padding:16px 14px;border-radius:16px}
+  .input-wrap input{padding:13px 12px 13px 40px;font-size:16px}
+  .input-wrap > svg{left:12px}
+}
+@media (min-width:900px){
+  .auth-shell{display:grid;grid-template-columns:minmax(0,440px) minmax(0,440px);grid-template-areas:"form notice" "back notice";justify-content:center;align-content:center;align-items:center;gap:8px 36px;max-width:1120px;margin:0 auto;padding:40px 32px}
+  .auth-wrap{grid-area:form;max-width:none;margin:0;align-self:end}
+  .auth-shell .site-footer{grid-area:notice;max-width:none;margin:0;padding:28px 26px;border-radius:22px;align-self:stretch;display:flex;align-items:center}
+  .auth-shell .site-footer-in{font-size:14px;line-height:1.8}
+  .auth-shell .auth-back{grid-area:back;align-self:start;margin:10px 0 0}
+}
+
+/* ---------- Main pages on phones: no horizontal scroll, clean spacing ---------- */
+@media (max-width:899px){
+  .wrap{padding:16px 14px 88px}
+  .site-footer{padding:18px 14px 84px}
+  .card{padding:18px 14px;max-width:100%;min-width:0}
+  .wallet-bal{font-size:34px}
+  .upi-row{flex-wrap:wrap;gap:2px 12px}
+  .upi-row b{text-align:left;overflow-wrap:anywhere}
+  .deposit-actions .btn{min-width:0}
+  .svc-name,.order-app-name,.wallet-hist-app-text b{overflow-wrap:anywhere}
+  .country-row{grid-template-columns:26px minmax(0,1fr) auto}
+  .country-name{min-width:0;overflow-wrap:anywhere}
+  .wa-float{right:14px;bottom:14px;padding:13px;gap:0;box-shadow:0 6px 18px rgba(37,211,102,.45)}
+  .wa-float-text{display:none}
+  .wa-float svg{width:24px;height:24px}
+  .recharge-amt{font-size:26px}
+  .admin-table-wrap{max-width:100%}
+}
