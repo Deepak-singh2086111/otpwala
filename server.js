@@ -9,6 +9,59 @@ const COUNTRY_META = require('./countries');
 const { SERVICES } = require('./services');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+
+// ---------- Startup settings ----------
+// Missing optional settings must not crash the server (for example on Render
+// before env vars are filled). Required things that are missing give a clear message.
+function getSetting(key) {
+  try {
+    const r = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    return r ? r.value : null;
+  } catch (e) { return null; }
+}
+function setSetting(key, value) {
+  try {
+    db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+  } catch (e) {}
+}
+const randomHex = n => crypto.randomBytes(n).toString('hex');
+
+// SESSION_SECRET: env value first. If missing, keep one random secret in the
+// database so logins still work and sessions survive restarts.
+let SESSION_SECRET = (process.env.SESSION_SECRET || '').trim();
+if (!SESSION_SECRET) {
+  SESSION_SECRET = getSetting('session_secret') || '';
+  if (!SESSION_SECRET) { SESSION_SECRET = randomHex(32); setSetting('session_secret', SESSION_SECRET); }
+  console.warn('[startup] SESSION_SECRET is not set. Using a saved random secret.');
+}
+process.env.SESSION_SECRET = SESSION_SECRET;
+
+// ADMIN_PATH: env value first. If missing, make a random hidden path once and
+// save it in the database. The path is written to the server log only.
+let ADMIN_PATH_VALUE = (process.env.ADMIN_PATH || '').trim();
+if (!ADMIN_PATH_VALUE) {
+  ADMIN_PATH_VALUE = getSetting('admin_path') || '';
+  if (!ADMIN_PATH_VALUE) { ADMIN_PATH_VALUE = '/panel-' + randomHex(6); setSetting('admin_path', ADMIN_PATH_VALUE); }
+  console.warn('[startup] ADMIN_PATH is not set. Using the saved admin path: ' + ADMIN_PATH_VALUE);
+}
+if (!ADMIN_PATH_VALUE.startsWith('/')) ADMIN_PATH_VALUE = '/' + ADMIN_PATH_VALUE;
+process.env.ADMIN_PATH = ADMIN_PATH_VALUE;
+
+if (!(process.env.ADMIN_PASSWORD || '').trim()) {
+  console.warn('[startup] ADMIN_PASSWORD is not set. Admin login is off until you set it.');
+}
+if (!(process.env.UPI_ID || '').trim()) console.warn('[startup] UPI_ID is not set. The wallet page will show an empty UPI ID.');
+if (!(process.env.UPI_NAME || '').trim()) console.warn('[startup] UPI_NAME is not set. The wallet page will show an empty UPI name.');
+if (!(process.env.SASTASMS_API_KEY || '').trim()) console.warn('[startup] SASTASMS_API_KEY is not set. Buying is off until you set it.');
+
+// A clear message for the one thing the server really needs: its database.
+try {
+  db.prepare('SELECT 1').get();
+} catch (e) {
+  console.error('[startup] Database is not usable (' + (process.env.DB_PATH || 'site.db') + '): ' + e.message);
+  process.exit(1);
+}
 
 const app = express();
 // Behind Cloudflare / the host proxy: count rate limits per real visitor
@@ -60,7 +113,7 @@ class SqliteSessionStore extends session.Store {
 }
 app.use(session({
   store: new SqliteSessionStore(),
-  secret: process.env.SESSION_SECRET,
+  secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
   rolling: true,
@@ -1952,6 +2005,14 @@ async function sweepOrders() {
 }
 setInterval(sweepOrders, 15 * 1000);
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-app.listen(PORT, HOST, () => console.log(`Site is running on http://${HOST}:${PORT}`));
+const server = app.listen(PORT, HOST, () => console.log(`Site is running on http://${HOST}:${PORT}`));
+server.on('error', err => {
+  console.error('[startup] Server could not start on ' + HOST + ':' + PORT + ': ' + err.message);
+  process.exit(1);
+});
+process.on('uncaughtException', err => {
+  console.error('[fatal] ' + (err && err.stack ? err.stack : err));
+  process.exit(1);
+});
