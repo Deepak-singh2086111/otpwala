@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const gateway = require('./gateway');
+const { logoFor, badgeFor } = require('./logos');
 
 // ---------- Startup settings ----------
 // Missing optional settings must not crash the server (for example on Render
@@ -246,38 +247,10 @@ function countryMeta(code) {
   return m ? { name: m.name, flag: m.flag } : { name: 'Country ' + code, flag: '🌐' };
 }
 
-// ---------- Local app logos (public/icons/*.svg, no CDN) ----------
-let ICON_FILES = new Set();
-try { ICON_FILES = new Set(fs.readdirSync(path.join(__dirname, 'public', 'icons')).filter(f => f.endsWith('.svg'))); } catch (e) {}
-const CODE_LOGOS = { wa: 'whatsapp', bye: 'whatsapp', tg: 'telegram', go: 'google', google_multi: 'gmail', fb: 'facebook', facebook_multi: 'facebook', ig: 'instagram', instagram_multi: 'instagram', tw: 'x', lf: 'tiktok', fu: 'snapchat', am: 'amazon', mm: 'microsoft', pffg: 'apple', nf: 'netflix', ds: 'discord', discord_1_multi: 'discord', ub: 'uber', ts: 'paypal', aon: 'binance', abn: 'bybit', wb: 'wechat', me: 'line', vk: 'vk', mt: 'steam', hb: 'twitch', bnl: 'reddit', sf: 'spotify', tn: 'linkedin', tb: 'tinder', mo: 'bumble', ka: 'shopee', jg: 'grab', ge: 'paytm', noh: 'phonepe', dy: 'zomato', jx: 'swiggy', xt: 'flipkart', hp: 'meesho', ly: 'ola', hw: 'alipay', chatgpt_1_multi: 'chatgpt', gr_aw: 'aws', re: 'coinbase', aor: 'okx', pnts: 'pinterest', mb: 'yahoo' };
-const NAME_LOGOS = [
-  [/whatsapp/i, 'whatsapp'], [/instagram|threads/i, 'instagram'], [/telegram/i, 'telegram'],
-  [/gmail/i, 'gmail'], [/youtube/i, 'youtube'], [/google/i, 'google'], [/facebook/i, 'facebook'],
-  [/twitter/i, 'x'], [/amazon/i, 'amazon'], [/aws/i, 'aws'], [/ziglu/i, 'ziglu'], [/11x/i, '11xgame'],
-  [/tiktok/i, 'tiktok'], [/snapchat/i, 'snapchat'], [/netflix/i, 'netflix'], [/microsoft|outlook|hotmail/i, 'microsoft'],
-  [/apple/i, 'apple'], [/discord/i, 'discord'], [/uber/i, 'uber'], [/paypal/i, 'paypal'], [/binance/i, 'binance'],
-  [/bybit/i, 'bybit'], [/wechat/i, 'wechat'], [/^line\b/i, 'line'], [/vk|vkontakte/i, 'vk'], [/steam/i, 'steam'],
-  [/twitch/i, 'twitch'], [/reddit/i, 'reddit'], [/spotify/i, 'spotify'], [/linkedin/i, 'linkedin'],
-  [/tinder/i, 'tinder'], [/bumble/i, 'bumble'], [/shopee/i, 'shopee'], [/grab/i, 'grab'], [/paytm/i, 'paytm'],
-  [/phonepe/i, 'phonepe'], [/zomato/i, 'zomato'], [/swiggy/i, 'swiggy'], [/flipkart/i, 'flipkart'],
-  [/meesho/i, 'meesho'], [/\bola\b/i, 'ola'], [/alipay/i, 'alipay'], [/chatgpt|openai/i, 'chatgpt'],
-  [/coinbase/i, 'coinbase'], [/okx/i, 'okx'], [/pinterest/i, 'pinterest'], [/yahoo/i, 'yahoo'],
-  [/\baol\b/i, 'aol'], [/ebay/i, 'ebay'], [/ajio/i, 'ajio'], [/airtel/i, 'airtel'], [/blinkit/i, 'blinkit'],
-  [/big ?basket/i, 'bigbasket'], [/delhivery/i, 'delhivery'], [/hotstar|disney/i, 'hotstar'],
-  [/coinswitch/i, 'coinswitch'], [/cultfit/i, 'cultfit'], [/firstcry/i, 'firstcry'], [/astrotalk/i, 'astrotalk'],
-  [/citymall/i, 'citymall'], [/blablacar/i, 'blablacar'], [/truecaller/i, 'truecaller']
-];
-function logoFor(code, name) {
-  let key = CODE_LOGOS[String(code || '')] || '';
-  if (!key) {
-    const nm = String(name || '');
-    for (const [re, k] of NAME_LOGOS) if (re.test(nm)) { key = k; break; }
-  }
-  if (!key) {
-    const c = String(code || '').toLowerCase();
-    for (const [re, k] of NAME_LOGOS) if (re.test(c)) { key = k; break; }
-  }
-  return key && ICON_FILES.has(key + '.svg') ? '/icons/' + key + '.svg' : null;
+// App logos now come from logos.js (real local logo files in public/logos, or a letter badge).
+function svcBadge(s) {
+  const b = badgeFor(s && s.code, s && s.name);
+  return { icon: (s && s.icon) || b.icon, color: (s && s.color) || b.color, dark: !!(s && s.dark) };
 }
 function isMultiService(s) {
   return !!(s && (s.multi || /multi/i.test(String(s.code || '') + ' ' + String(s.name || ''))));
@@ -325,7 +298,12 @@ async function refreshMinPrices(codes) {
 }
 function decorateServices(list) {
   return (list || []).map(s => {
-    const row = { ...s, logo: s.logo !== undefined ? s.logo : logoFor(s.code, s.name), multi: isMultiService(s) };
+    const logo = s.logo !== undefined ? s.logo : logoFor(s.code, s.name, s.iconUrl);
+    const row = { ...s, logo, multi: isMultiService(s) };
+    if (!logo) {
+      const b = svcBadge(s);
+      row.icon = b.icon; row.color = b.color; row.dark = b.dark;
+    }
     const mp = minPriceCache.get(String(s.code));
     if (mp != null) row.minPrice = mp;
     return row;
@@ -336,14 +314,18 @@ function decorateServices(list) {
 function serviceMeta(code) {
   const key = String(code || '');
   const s = SERVICES.find(x => x.code === key);
-  if (s) return { name: s.name, icon: s.icon || s.name.charAt(0).toUpperCase(), color: s.color || '#7c3aed', dark: !!s.dark, logo: logoFor(s.code, s.name) };
-  const name = key || 'Service';
-  return { name, icon: name.charAt(0).toUpperCase(), color: '#7c3aed', dark: false, logo: logoFor(key, name) };
+  let live = null;
+  try { live = svcCache.list ? svcCache.list.find(x => x.code === key) : null; } catch (e) {}
+  const name = (s && s.name) || (live && live.name) || key || 'Service';
+  const logo = logoFor(key, name, live && live.iconUrl);
+  if (logo) return { name, logo };
+  const b = badgeFor(key, name);
+  return { name, logo: null, icon: b.icon, color: b.color, dark: false };
 }
 
-// Logo tile (local SVG) for cards, with a coloured letter fallback
+// Logo tile for order/wallet cards, with a coloured letter fallback if the image fails
 function appLogoChip(sm, cls) {
-  if (sm.logo) return `<span class="${cls} app-logo"><img src="${sm.logo}" alt="" width="44" height="44"></span>`;
+  if (sm.logo) return `<span class="${cls} app-logo svc-logo"><img src="${esc(sm.logo)}" alt="" width="44" height="44" onerror="this.remove()"><span class="svc-logo-fb" style="background:${esc(sm.color || '#6366f1')}">${esc(sm.icon || '?')}</span></span>`;
   return `<span class="svc-icon ${cls}${sm.dark ? ' dark' : ''}" style="background:${esc(sm.color)}">${esc(sm.icon)}</span>`;
 }
 
@@ -465,14 +447,16 @@ function liveServiceList(data) {
       if (!item || typeof item !== 'object') continue;
       const code = item.code ?? item.id;
       if (code == null) continue;
-      out.push({ code: String(code), name: String(item.name ?? code).trim() || String(code), multi: !!item.multi_sms });
+      const iu = item.icon || item.logo || item.icon_url || item.iconUrl || '';
+      out.push({ code: String(code), name: String(item.name ?? code).trim() || String(code), multi: !!item.multi_sms, iconUrl: typeof iu === 'string' ? iu : '' });
     }
   } else {
     for (const k of Object.keys(src)) {
       const v = src[k];
       if (!v || typeof v !== 'object') continue;
       const code = String(v.code ?? k);
-      out.push({ code, name: String(v.name ?? code).trim() || code, multi: !!v.multi_sms });
+      const iu = v.icon || v.logo || v.icon_url || v.iconUrl || '';
+      out.push({ code, name: String(v.name ?? code).trim() || code, multi: !!v.multi_sms, iconUrl: typeof iu === 'string' ? iu : '' });
     }
   }
   return out.filter(x => x.code && x.code !== 'undefined');
@@ -647,13 +631,13 @@ async function getServiceList() {
     return l ? { ...s, name: l.name || s.name, multi: !!l.multi } : s;
   });
   const seen = new Set(out.map(s => s.code));
-  const palette = ['#7c3aed', '#0ea5e9', '#f97316', '#10b981', '#e11d48', '#8b5cf6', '#f59e0b', '#2563eb'];
   const extras = [];
   for (const l of live) {
     if (seen.has(l.code)) continue;
     seen.add(l.code);
     const name = (l.name || l.code).trim();
-    extras.push({ code: l.code, name, icon: name.charAt(0).toUpperCase(), color: palette[extras.length % palette.length], multi: !!l.multi });
+    const b = badgeFor(l.code, name);
+    extras.push({ code: l.code, name, icon: b.icon, color: b.color, multi: !!l.multi, iconUrl: l.iconUrl || '' });
   }
   extras.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
   svcCache = { at: Date.now(), list: out.concat(extras) };
@@ -757,7 +741,7 @@ app.get('/', needLogin, async (req, res) => {
     else a.textContent = msg;
   }
   function svcLogo(s){
-    if (s.logo) return '<span class="svc-logo"><img src="' + esc(s.logo) + '" alt="" loading="lazy" width="46" height="46"></span>';
+    if (s.logo) return '<span class="svc-logo"><img src="' + esc(s.logo) + '" alt="" loading="lazy" decoding="async" width="46" height="46" onerror="this.remove()"><span class="svc-logo-fb" style="background:' + esc(s.color || '#6366f1') + '">' + esc(s.icon || String(s.name || '?').trim().charAt(0).toUpperCase()) + '</span></span>';
     var cls = 'svc-logo svc-logo-letter' + (s.dark ? ' dark' : '');
     return '<span class="' + cls + '" style="background:' + esc(s.color || '#7c3aed') + '">' + esc(s.icon || String(s.name || '?').trim().charAt(0).toUpperCase()) + '</span>';
   }

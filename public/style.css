@@ -243,7 +243,10 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
   display:inline-flex;align-items:center;justify-content:center;background:#fff;
   box-shadow:0 3px 8px rgba(0,0,0,.35);
 }
-.svc-logo img{width:100%;height:100%;display:block;object-fit:cover}
+.svc-logo img{width:100%;height:100%;display:block;object-fit:contain;padding:3px}
+.svc-logo-fb{width:100%;height:100%;display:inline-flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:16px;line-height:1;letter-spacing:-.02em;border-radius:inherit}
+.svc-logo img + .svc-logo-fb{display:none}
+.svc-logo-letter .svc-logo-fb{display:none}
 .svc-logo-letter{color:#fff;font-weight:800;font-size:18px;letter-spacing:-.02em;line-height:1}
 .svc-logo-letter.dark{color:#111827}
 .svc-info{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 auto}
@@ -536,7 +539,7 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
 @media (min-width:560px) and (max-width:859px){.svc-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}}
 @media (min-width:860px){.svc-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}}
 .app-logo{width:44px;height:44px;border-radius:13px;overflow:hidden;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;background:#fff;box-shadow:0 3px 8px rgba(0,0,0,.35)}
-.app-logo img{width:100%;height:100%;display:block;object-fit:cover}
+.app-logo img{width:100%;height:100%;display:block;object-fit:contain;padding:4px}
 .app-logo.order-app-icon{width:46px;height:46px;border-radius:13px}
 .app-logo.wallet-hist-icon{width:36px;height:36px;border-radius:10px}
 
