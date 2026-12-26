@@ -86,6 +86,40 @@ CREATE TABLE IF NOT EXISTS password_resets (
 );
 
 INSERT OR IGNORE INTO settings (key, value) VALUES ('default_commission_percent', '150');
+
+-- Auto UPI recharge sessions (FamApp gateway style). One row per FAM_XXXXXXXX session.
+CREATE TABLE IF NOT EXISTS payment_sessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  session_id TEXT NOT NULL UNIQUE,
+  base_amount REAL NOT NULL,
+  amount REAL NOT NULL,
+  upi_link TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'PENDING',
+  utr TEXT,
+  tx_id TEXT,
+  credited INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  paid_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_payment_sessions_user ON payment_sessions (user_id, id);
+CREATE INDEX IF NOT EXISTS idx_payment_sessions_status ON payment_sessions (status, amount);
+
+-- Recharge history (auto UPI payments that were verified and added to the wallet).
+CREATE TABLE IF NOT EXISTS recharges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  session_id TEXT NOT NULL UNIQUE,
+  amount REAL NOT NULL,
+  paid_amount REAL NOT NULL,
+  utr TEXT,
+  tx_id TEXT,
+  method TEXT NOT NULL DEFAULT 'auto_upi',
+  status TEXT NOT NULL DEFAULT 'paid',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_recharges_user ON recharges (user_id, id);
 `);
 
 // Older site.db files have country_prices (country PRIMARY KEY, price).

@@ -10,6 +10,8 @@ const { SERVICES } = require('./services');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const QRCode = require('qrcode');
+const gateway = require('./gateway');
 
 // ---------- Startup settings ----------
 // Missing optional settings must not crash the server (for example on Render
@@ -54,6 +56,7 @@ if (!(process.env.ADMIN_PASSWORD || '').trim()) {
 if (!(process.env.UPI_ID || '').trim()) console.warn('[startup] UPI_ID is not set. The wallet page will show an empty UPI ID.');
 if (!(process.env.UPI_NAME || '').trim()) console.warn('[startup] UPI_NAME is not set. The wallet page will show an empty UPI name.');
 if (!(process.env.SASTASMS_API_KEY || '').trim()) console.warn('[startup] SASTASMS_API_KEY is not set. Buying is off until you set it.');
+if (!(process.env.FAM_API_KEY || '').trim()) console.warn('[startup] FAM_API_KEY is not set. The payment webhook is off until you set it.');
 
 // A clear message for the one thing the server really needs: its database.
 try {
@@ -72,6 +75,7 @@ const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
 
 // Big limit: screenshots are usually compressed in the browser, but any size must work
 app.use(express.urlencoded({ extended: false, limit: '40mb' }));
+app.use(express.json({ limit: '100kb' }));
 app.use(express.static('public'));
 // Sessions are saved in SQLite, so a login survives server restarts.
 const COOKIE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
@@ -1457,6 +1461,13 @@ ${d.status === 'rejected' && !undone ? '<div class="wallet-hist-sub"><span>Rejec
 </article>`;
 }
 
+function walletRechargeRow(r) {
+  return `<article class="wallet-hist-row">
+<div class="wallet-hist-top"><span class="wallet-hist-amt dep">+ Rs ${Number(r.amount).toFixed(2)}</span><span class="wallet-badge dep-approved">Paid (auto UPI)</span></div>
+<div class="wallet-hist-sub"><span>${depositDate(r.created_at)}</span><span>UTR: ${esc(r.utr || 'Not in message')}</span><span>Paid: Rs ${Number(r.paid_amount).toFixed(2)}</span><span>ID: ${esc(r.session_id)}</span></div>
+</article>`;
+}
+
 function walletAdjRow(a) {
   const amt = Number(a.amount) || 0;
   return `<article class="wallet-hist-row">
@@ -1481,9 +1492,11 @@ function walletSpendRow(o) {
 </article>`;
 }
 
-app.get('/wallet', needLogin, (req, res) => {
+app.get('/wallet', needLogin, async (req, res) => {
   const u = db.prepare('SELECT balance FROM users WHERE id=?').get(req.session.userId);
   const deposits = db.prepare('SELECT * FROM deposits WHERE user_id = ? ORDER BY id DESC').all(req.session.userId);
+  const recharges = db.prepare('SELECT * FROM recharges WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(req.session.userId);
+  const activeUpi = db.prepare("SELECT * FROM payment_sessions WHERE user_id=? AND status='PENDING' AND expires_at > ? ORDER BY id DESC LIMIT 1").get(req.session.userId, Date.now()) || null;
   const orders = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 200').all(req.session.userId);
   const adjustments = db.prepare('SELECT * FROM wallet_adjustments WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(req.session.userId);
   const pending = deposits.filter(d => d.status === 'pending');
@@ -1503,13 +1516,49 @@ app.get('/wallet', needLogin, (req, res) => {
   const depHtml = deposits.length
     ? '<div class="wallet-hist-list">' + deposits.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>'
     : '<p class="muted">No deposits yet.</p>';
+  const rechargeHtml = recharges.length
+    ? '<div class="wallet-hist-list">' + recharges.map(walletRechargeRow).join('') + '</div>'
+    : '<p class="muted">No auto UPI recharges yet.</p>';
   const spendHtml = orders.length
     ? '<div class="wallet-hist-list">' + orders.map(walletSpendRow).join('') + '</div>'
     : '<p class="muted">No spending yet.</p>';
+  let activeUpiJson = 'null';
+  if (activeUpi) {
+    let qr = '';
+    try { qr = await QRCode.toDataURL(activeUpi.upi_link, { width: 260, margin: 1 }); } catch (e) {}
+    activeUpiJson = JSON.stringify({ sessionId: activeUpi.session_id, amount: activeUpi.amount, baseAmount: activeUpi.base_amount, upiLink: activeUpi.upi_link, expiresAt: activeUpi.expires_at, qr }).replace(/</g, '\\u003c');
+  }
   res.send(page(req, 'SastaNumber - Wallet', `<section class="card wallet-bal-card">
 <div class="wallet-bal-label">Wallet balance</div>
-<div class="wallet-bal">Rs ${Number(u.balance).toFixed(2)}</div>
+<div class="wallet-bal" id="wallet-bal">Rs ${Number(u.balance).toFixed(2)}</div>
 <div class="wallet-bal-line"><span>Total added: <b>Rs ${Number(totalAdded).toFixed(2)}</b></span><span>Total spent: <b>Rs ${Number(totalSpent).toFixed(2)}</b></span></div>
+</section>
+
+<section class="card" id="upi-recharge">
+<h2>Instant UPI recharge (Rs 10 to Rs 150)</h2>
+<p class="muted">Choose an amount. This page creates a payment ID (FAM_...) and a special amount with paise, for example Rs 100.37. Pay that exact amount within 5 minutes. The wallet is credited automatically when the payment is found.</p>
+<div class="form">
+<label class="field-label" for="rc-amount">Amount (Rs 10 to Rs 150)</label>
+<input class="input" id="rc-amount" type="number" min="10" max="150" step="1" value="100" inputmode="numeric">
+<button class="btn btn-primary btn-block" id="rc-pay" type="button">Pay with UPI</button>
+</div>
+<div id="rc-err" class="err" hidden></div>
+<div id="rc-panel" hidden>
+<div class="recharge-box">
+<div class="recharge-amt" id="rc-amt">Rs 0.00</div>
+<p class="muted">Pay this exact amount, including the paise. A different amount will not match.</p>
+<div class="qr-wrap"><img id="rc-qr" alt="UPI QR for this payment"></div>
+<div class="upi-box">
+<p class="upi-row"><span>UPI ID</span><b id="rc-upi">${esc(process.env.UPI_ID)}</b></p>
+<p class="upi-row"><span>Name</span><b>${esc(process.env.UPI_NAME)}</b></p>
+<p class="upi-row"><span>Payment ID</span><b id="rc-sid"></b></p>
+</div>
+<a class="btn btn-primary btn-block" id="rc-open" href="#">Open UPI app to pay</a>
+<div class="recharge-timer">Time left: <b id="rc-timer">05:00</b></div>
+<p class="muted" id="rc-status">Waiting for payment...</p>
+<button class="btn btn-outline btn-block" id="rc-cancel" type="button">Cancel this payment</button>
+</div>
+</div>
 </section>
 
 <section class="card" id="deposit-history">
@@ -1517,14 +1566,14 @@ app.get('/wallet', needLogin, (req, res) => {
 ${depHtml}
 </section>
 
+<section class="card" id="recharge-history">
+<div class="section-head"><h2>Recharge history (auto UPI)</h2><span class="muted">${recharges.length ? recharges.length + (recharges.length === 1 ? ' recharge' : ' recharges') : ''}</span></div>
+${rechargeHtml}
+</section>
+
 <section class="card">
-<h2>Add money to wallet</h2>
-<div class="qr-wrap"><img src="/qr.png" alt="UPI QR"></div>
-<div class="upi-box">
-<p class="upi-row"><span>UPI ID</span><b>${esc(process.env.UPI_ID)}</b></p>
-<p class="upi-row"><span>Name</span><b>${esc(process.env.UPI_NAME)}</b></p>
-</div>
-<p class="muted">Pay first, then upload the payment screenshot and enter the UTR number.</p>
+<h2>Manual deposit (screenshot + UTR)</h2>
+<p class="muted">If auto verify does not find your payment, pay first, then upload the payment screenshot and enter the UTR number. Admin will approve it and your money will be added to the wallet within 12 hours.</p>
 <form method="post" action="/deposit" class="form" id="deposit-form">
 <input class="input" name="amount" type="number" min="10" step="1" placeholder="Amount paid (Rs)" required>
 <label class="field-label" for="shot">Payment screenshot (any image: JPG, PNG, WEBP, HEIC, GIF, BMP)</label>
@@ -1602,6 +1651,89 @@ ${depHtml}
 })();
 </script>
 </section>
+<script>
+(function(){
+  var MINA = 10, MAXA = 150;
+  var payBtn = document.getElementById('rc-pay'), amountIn = document.getElementById('rc-amount');
+  var panel = document.getElementById('rc-panel'), err = document.getElementById('rc-err');
+  var amtEl = document.getElementById('rc-amt'), qrEl = document.getElementById('rc-qr'), sidEl = document.getElementById('rc-sid');
+  var openEl = document.getElementById('rc-open'), timerEl = document.getElementById('rc-timer'), stEl = document.getElementById('rc-status');
+  var cancelBtn = document.getElementById('rc-cancel');
+  var cur = null, tick = null, poll = null;
+  function say(m){ if(!m){ err.hidden = true; err.textContent=''; return; } err.hidden = false; err.textContent = m; }
+  function stop(){ if(tick) clearInterval(tick); if(poll) clearInterval(poll); tick = null; poll = null; }
+  function fmt(n){ return 'Rs ' + Number(n).toFixed(2); }
+  function fmtLeft(ms){ if(ms < 0) ms = 0; var s = Math.ceil(ms / 1000); var m = Math.floor(s / 60); s = s % 60; return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s; }
+  function show(s){
+    cur = s; panel.hidden = false;
+    amtEl.textContent = fmt(s.amount); sidEl.textContent = s.sessionId;
+    openEl.href = s.upiLink || '#';
+    if (s.qr) { qrEl.src = s.qr; qrEl.style.display = ''; } else { qrEl.removeAttribute('src'); qrEl.style.display = 'none'; }
+    stEl.textContent = 'Waiting for payment...'; stEl.className = 'muted';
+    if (cancelBtn) cancelBtn.disabled = false;
+    stop();
+    var check = function(){
+      if (!cur) return;
+      var left = cur.expiresAt - Date.now();
+      timerEl.textContent = fmtLeft(left);
+      if (left <= 0) {
+        stop(); stEl.textContent = 'This payment session expired. Start a new one if you still want to add money.'; stEl.className = 'err';
+        return;
+      }
+      fetch('/api/recharge/' + encodeURIComponent(cur.sessionId), { headers: { 'Accept': 'application/json' } })
+        .then(function(r){ return r.json(); })
+        .then(function(d){
+          if (!d || !d.ok) return;
+          if (d.status === 'PAID') {
+            stop(); stEl.textContent = 'Payment received. ' + fmt(d.baseAmount) + ' added to your wallet.'; stEl.className = 'ok';
+            var wb = document.getElementById('wallet-bal'); if (wb) wb.textContent = fmt(d.balance);
+            var chip = document.querySelector('.wallet-chip'); if (chip) chip.textContent = 'Wallet: ' + fmt(d.balance);
+            if (cancelBtn) cancelBtn.disabled = true;
+            setTimeout(function(){ window.location.href = '/wallet'; }, 2500);
+          } else if (d.status === 'EXPIRED' || d.status === 'CANCELLED') {
+            stop(); stEl.textContent = d.status === 'EXPIRED' ? 'This payment session expired.' : 'This payment session was cancelled.'; stEl.className = 'err';
+          }
+        }).catch(function(){});
+    };
+    check();
+    tick = setInterval(check, 1000);
+    poll = setInterval(function(){
+      if (!cur) return;
+      fetch('/api/recharge/' + encodeURIComponent(cur.sessionId), { headers: { 'Accept': 'application/json' } })
+        .then(function(r){ return r.json(); }).then(function(d){
+          if (!d || !d.ok || !cur) return;
+          if (d.status === 'PAID') {
+            stop(); stEl.textContent = 'Payment received. ' + fmt(d.baseAmount) + ' added to your wallet.'; stEl.className = 'ok';
+            var wb = document.getElementById('wallet-bal'); if (wb) wb.textContent = fmt(d.balance);
+            var chip = document.querySelector('.wallet-chip'); if (chip) chip.textContent = 'Wallet: ' + fmt(d.balance);
+            if (cancelBtn) cancelBtn.disabled = true;
+            setTimeout(function(){ window.location.href = '/wallet'; }, 2500);
+          }
+        }).catch(function(){});
+    }, 3000);
+  }
+  if (payBtn) payBtn.addEventListener('click', function(){
+    say('');
+    var a = Number(amountIn.value);
+    if (!(a >= MINA && a <= MAXA)) { say('Enter an amount from Rs 10 to Rs 150.'); return; }
+    payBtn.disabled = true;
+    fetch('/api/recharge/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ amount: a }) })
+      .then(function(r){ return r.json(); })
+      .then(function(d){
+        payBtn.disabled = false;
+        if (!d || !d.ok) { say((d && d.error) || 'Could not create a payment session. Please try again.'); return; }
+        show(d);
+      }).catch(function(){ payBtn.disabled = false; say('Network error. Please try again.'); });
+  });
+  if (cancelBtn) cancelBtn.addEventListener('click', function(){
+    if (!cur) return;
+    fetch('/api/recharge/' + encodeURIComponent(cur.sessionId) + '/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' } })
+      .then(function(){ stop(); panel.hidden = true; cur = null; }).catch(function(){});
+  });
+  var active = ${activeUpiJson};
+  if (active && active.sessionId && active.expiresAt > Date.now()) { amountIn.value = Math.round(active.baseAmount || active.amount); show(active); }
+})();
+</script>
 
 <section class="card" id="pending-history">
 <div class="section-head"><h2>Pending deposits</h2><span class="muted">${pending.length ? pending.length + ' waiting for approval' : ''}</span></div>
@@ -1660,6 +1792,62 @@ app.post('/deposit', needLogin, (req, res) => {
     return back('This transaction ID was already submitted.', true);
   }
   back('Your money will be added to your wallet within 12 hours.');
+});
+
+// ---------- Auto UPI wallet recharge (FamApp gateway style) ----------
+
+const rechargeLimiter = rateLimit({ windowMs: 60 * 1000, max: 30 });
+const needApiLogin = (req, res, next) => req.session.userId ? next() : res.status(401).json({ ok: false, error: 'Please log in.' });
+function sameSecret(a, b) {
+  const x = Buffer.from(String(a || ''));
+  const y = Buffer.from(String(b || ''));
+  if (!x.length || x.length !== y.length) return false;
+  try { return crypto.timingSafeEqual(x, y); } catch (e) { return false; }
+}
+
+// Start a recharge session: Rs 10 to Rs 150. The gateway adds unique paise and
+// a FAM_XXXXXXXX payment id, and the session ends after 5 minutes.
+app.post('/api/recharge/create', rechargeLimiter, needApiLogin, async (req, res) => {
+  const amount = Number(req.body && req.body.amount);
+  if (!Number.isFinite(amount) || amount < gateway.MIN_AMOUNT || amount > gateway.MAX_AMOUNT) {
+    return res.status(400).json({ ok: false, error: 'Amount must be Rs 10 to Rs 150.' });
+  }
+  try {
+    const s = gateway.createSession(req.session.userId, amount);
+    let qr = '';
+    try { qr = await QRCode.toDataURL(s.upiLink, { width: 260, margin: 1 }); } catch (e) {}
+    return res.json({ ok: true, ...s, qr });
+  } catch (e) {
+    return res.status(400).json({ ok: false, error: e.message || 'Could not create the payment session.' });
+  }
+});
+
+// The wallet page polls this to know if the payment is verified.
+app.get('/api/recharge/:sessionId', needApiLogin, (req, res) => {
+  const s = gateway.getSessionForUser(req.params.sessionId, req.session.userId);
+  if (!s) return res.status(404).json({ ok: false, error: 'Payment session not found.' });
+  return res.json(s);
+});
+
+app.post('/api/recharge/:sessionId/cancel', needApiLogin, (req, res) => {
+  const s = gateway.cancelSession(req.params.sessionId, req.session.userId);
+  if (!s) return res.status(404).json({ ok: false, error: 'Payment session not found.' });
+  return res.json(s);
+});
+
+// Android notification webhook (MacroDroid / Tasker). Protected by FAM_API_KEY.
+// If FAM_API_KEY is not set, the webhook stays fully closed.
+app.post('/api/fam/webhook/notification', rechargeLimiter, (req, res) => {
+  const key = gateway.webhookKey();
+  if (!key) return res.status(503).json({ ok: false, error: 'Webhook is off: FAM_API_KEY is not set.' });
+  const provided = String(req.headers['x-api-key'] || '');
+  if (!sameSecret(provided, key)) return res.status(401).json({ ok: false, error: 'Invalid or missing x-api-key.' });
+  const title = String((req.body && req.body.title) || '').slice(0, 200);
+  const text = String((req.body && req.body.text) || '').slice(0, 2000);
+  const parsed = gateway.parseFamNotification({ title, text });
+  if (!parsed) return res.json({ ok: true, matched: false, reason: 'Notification ignored (not an incoming credit)' });
+  const r = gateway.processTransaction({ amount: parsed.amount, utr: parsed.utr, raw: (title + ' ' + parsed.raw).slice(0, 600), source: 'webhook' });
+  return res.json(r);
 });
 
 // ---------- Admin ----------
@@ -1724,6 +1912,7 @@ app.get(ADMIN, (req, res) => {
   const rows = db.prepare(`SELECT d.*, u.email FROM deposits d JOIN users u ON u.id=d.user_id WHERE d.status='pending' ORDER BY d.id`).all();
   const approved = db.prepare(`SELECT d.*, u.email FROM deposits d JOIN users u ON u.id=d.user_id WHERE d.status='approved' ORDER BY d.id DESC LIMIT 30`).all();
   const resetReqs = db.prepare(`SELECT r.*, u.name, u.email FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.status='pending' ORDER BY r.id DESC`).all();
+  const upiRecharges = db.prepare(`SELECT r.*, u.email FROM recharges r JOIN users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 30`).all();
   const users = db.prepare('SELECT id, name, email, balance, last_seen FROM users ORDER BY id DESC LIMIT 100').all();
   const recentAdj = db.prepare(`SELECT a.*, u.email FROM wallet_adjustments a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 15`).all();
   const stats = {
@@ -1803,6 +1992,18 @@ app.get(ADMIN, (req, res) => {
 <div class="deposit-top"><span class="deposit-amt">${a.amount > 0 ? '+' : ''} Rs ${Number(a.amount).toFixed(2)}</span><span class="deposit-date">${depositDate(a.created_at)}</span></div>
 <div class="deposit-field"><span class="deposit-label">User</span><span class="deposit-email">${esc(a.email)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Reason</span><span class="deposit-utr">${esc(a.reason)}</span></div>
+</article>`).join('') + `</div>`
+      : '') +
+    `
+<section class="card admin-summary" id="auto-upi-recharges">
+<div class="admin-head"><h2>Auto UPI recharges</h2><span class="admin-count">${upiRecharges.length ? upiRecharges.length + ' shown' : 'None'}</span></div>
+<p class="admin-note">Verified by the FamApp email check and added to the wallet automatically. No approval is needed.</p>
+</section>
+` +
+    (upiRecharges.length ? `<div class="deposit-list">` + upiRecharges.map(r => `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-email">${esc(r.email)}</span><span class="deposit-amt">+ Rs ${Number(r.amount).toFixed(2)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Paid</span><span class="deposit-utr">Rs ${Number(r.paid_amount).toFixed(2)} · UTR: ${esc(r.utr || 'Not in message')}</span></div>
+<div class="deposit-field"><span class="deposit-label">Payment ID</span><span class="deposit-utr">${esc(r.session_id)} · ${esc(String(r.created_at))}</span></div>
 </article>`).join('') + `</div>`
       : '') +
     `<a class="btn btn-outline btn-block admin-shop-link" href="/">← Back to shop</a>`, { admin: true }));
@@ -2007,7 +2208,13 @@ setInterval(sweepOrders, 15 * 1000);
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const server = app.listen(PORT, HOST, () => console.log(`Site is running on http://${HOST}:${PORT}`));
+const server = app.listen(PORT, HOST, () => {
+  console.log(`Site is running on http://${HOST}:${PORT}`);
+  // Gmail IMAP poller runs inside this same process (background, never blocks requests).
+  // On Render, use the Starter plan or higher (always on) so polling runs 24x7.
+  gateway.startExpiryJob();
+  gateway.startEmailPoller();
+});
 server.on('error', err => {
   console.error('[startup] Server could not start on ' + HOST + ':' + PORT + ': ' + err.message);
   process.exit(1);

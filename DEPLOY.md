@@ -26,8 +26,12 @@ plan ($7/month) plus a 1 GB disk ($0.25/month). One service only, always on.
    - `ADMIN_PATH` - the hidden admin path, e.g. `/my-panel-xyz`
    - `ADMIN_PASSWORD` - the admin password
    - `SASTASMS_API_KEY` - the SastaSMS key
-   - `UPI_ID` - the UPI ID
+   - `UPI_ID` - the UPI ID (9667832718@fam, the FamApp UPI)
    - `UPI_NAME` - the UPI name
+   - `GMAIL_USER` - the Gmail address that gets FamApp payment alerts
+   - `GMAIL_APP_PASSWORD` - the 16-character Google app password for that Gmail
+   - `FAM_API_KEY` - a long random secret for the payment webhook header `x-api-key`
+   - `EMAIL_POLL_SECONDS` - optional, default 15
 5. Click **Apply**. Wait for the first deploy. The public URL looks like
    `https://sastanumber.onrender.com`.
 6. Open the Render **Shell** tab and fill the database on the disk:
@@ -76,6 +80,22 @@ docker build -t sastanumber .
 docker run -d --name sastanumber -p 3000:3000 \
   -v sastanumber-data:/data -e DB_PATH=/data/site.db --env-file .env sastanumber
 ```
+
+## Auto UPI recharge (in the same service)
+
+Wallet recharge sessions (`FAM_XXXXXXXX`, unique paise, 5 minute expiry) are
+verified by a Gmail IMAP poller inside `server.js` (see `gateway.js`). It reads
+INBOX and Spam every `EMAIL_POLL_SECONDS`. No second service is needed.
+
+- On Render the **Starter plan is required**. A free service sleeps, and
+the IMAP poller stops while it sleeps.
+- If `GMAIL_USER` / `GMAIL_APP_PASSWORD` are empty, auto checking is off and
+the manual screenshot + UTR deposit still works.
+- The Android notification webhook is `POST /api/fam/webhook/notification`
+with header `x-api-key: <FAM_API_KEY>`. If `FAM_API_KEY` is empty, it is off.
+- To make a Gmail app password: Google Account > Security > 2-Step
+Verification (turn on) > App passwords > make one for "Mail". Copy the 16
+characters (no spaces) into `GMAIL_APP_PASSWORD` on Render.
 
 ## Notes
 

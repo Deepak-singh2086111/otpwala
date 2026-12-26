@@ -25,3 +25,13 @@ services:
         sync: false
       - key: UPI_NAME
         sync: false
+      # Auto UPI recharge: Gmail IMAP poller (INBOX + Spam) runs in this same service.
+      # Keep the Starter plan (always on), otherwise the poller stops when free service sleeps.
+      - key: GMAIL_USER
+        sync: false
+      - key: GMAIL_APP_PASSWORD
+        sync: false
+      - key: EMAIL_POLL_SECONDS
+        value: "15"
+      - key: FAM_API_KEY
+        sync: false
