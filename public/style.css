@@ -657,3 +657,43 @@ img,svg{max-width:100%}
   .recharge-amt{font-size:26px}
   .admin-table-wrap{max-width:100%}
 }
+
+/* ---------- Finding Number modal ---------- */
+body.find-open{overflow:hidden}
+.find-back{position:fixed;inset:0;z-index:60;background:rgba(4,8,18,.72);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px}
+.find-modal{width:100%;max-width:520px;max-height:92vh;overflow-y:auto;background:var(--card);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);padding:18px 18px 20px}
+.find-head{display:flex;align-items:center;gap:10px;margin-bottom:18px}
+.find-head h3{margin:0;font-size:17px;font-weight:800;flex:1;min-width:0}
+.find-spinner{width:18px;height:18px;border-radius:50%;border:2px solid rgba(155,123,247,.25);border-top-color:var(--primary);animation:findSpin .8s linear infinite;flex-shrink:0}
+@keyframes findSpin{to{transform:rotate(360deg)}}
+.find-x{width:34px;height:34px;border-radius:50%;border:1px solid var(--field-border);background:var(--field);color:var(--text);font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;flex-shrink:0;font-family:inherit}
+.find-x:hover{border-color:var(--primary);color:#fff}
+.find-apps{display:flex;align-items:flex-start;justify-content:center;gap:14px;margin:4px 0 18px}
+.find-tile-wrap{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:0;flex:1;max-width:150px}
+.find-tile{width:64px;height:64px;border-radius:18px;background:var(--card2);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;font-size:34px;overflow:hidden;flex-shrink:0}
+.find-app-tile .svc-logo,.find-app-tile .svc-logo img{width:64px;height:64px;border-radius:18px}
+.find-app-tile .svc-logo{overflow:hidden}
+.find-app-tile .svc-logo-fb{font-size:26px}
+.find-name{font-size:13.5px;font-weight:700;color:var(--text);text-align:center;overflow-wrap:anywhere;line-height:1.3}
+.find-plus{font-size:26px;font-weight:800;color:var(--muted);line-height:64px;flex-shrink:0}
+.find-status-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--border);padding-top:14px}
+.find-status{flex:1;min-width:180px;font-size:13.5px;font-weight:600;color:#cbd5e1;line-height:1.45}
+.find-cancel{border:1px solid #ef4444;background:transparent;color:#f87171;font-weight:700;font-size:13px;padding:9px 14px;border-radius:10px;cursor:pointer;min-height:38px;white-space:nowrap;font-family:inherit}
+.find-cancel:hover{background:rgba(239,68,68,.12)}
+.find-cancel:disabled{opacity:.55;cursor:not-allowed}
+.find-other{margin-top:16px;border-top:1px solid var(--border);padding-top:14px}
+.find-other-title{margin:0 0 8px;font-size:13px;font-weight:700;color:var(--muted)}
+.find-other-list{display:flex;flex-direction:column;gap:6px}
+.find-country-row{display:flex;align-items:center;gap:10px;width:100%;background:var(--field);border:1px solid var(--border);border-radius:12px;padding:10px 12px;color:var(--text);font-size:14px;font-weight:600;cursor:pointer;text-align:left;font-family:inherit}
+.find-country-row:hover{border-color:var(--primary);background:var(--card2)}
+.find-flag-row{font-size:20px;line-height:1;flex-shrink:0}
+.find-row-name{flex:1;min-width:0;overflow-wrap:anywhere}
+.find-row-price{color:#a5b4fc;font-weight:800;white-space:nowrap}
+@media (max-width:400px){
+  .find-modal{padding:16px 14px 18px;border-radius:18px}
+  .find-tile{width:56px;height:56px;font-size:30px;border-radius:16px}
+  .find-app-tile .svc-logo,.find-app-tile .svc-logo img{width:56px;height:56px;border-radius:16px}
+  .find-plus{line-height:56px}
+  .find-status{min-width:0;flex-basis:100%}
+  .find-cancel{width:100%;text-align:center}
+}

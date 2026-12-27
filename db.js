@@ -121,6 +121,25 @@ CREATE TABLE IF NOT EXISTS recharges (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_recharges_user ON recharges (user_id, id);
+
+-- "Finding Number..." searches. The wallet price is held while the retry loop runs.
+CREATE TABLE IF NOT EXISTS number_searches (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  service TEXT NOT NULL,
+  country TEXT NOT NULL,
+  price REAL NOT NULL,
+  cost REAL NOT NULL,
+  max_attempts INTEGER NOT NULL DEFAULT 600,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'searching',
+  order_id INTEGER,
+  error TEXT,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_number_searches_user ON number_searches (user_id, status);
 `);
 
 // Older site.db files have country_prices (country PRIMARY KEY, price).

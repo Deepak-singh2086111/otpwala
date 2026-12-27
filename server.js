@@ -698,6 +698,29 @@ app.get('/', needLogin, async (req, res) => {
 
 <div id="alert" class="err" hidden></div>
 
+<div id="find-back" class="find-back" hidden>
+<div class="find-modal" role="dialog" aria-modal="true" aria-labelledby="find-title">
+<div class="find-head">
+<span class="find-spinner" aria-hidden="true"></span>
+<h3 id="find-title">Finding Number...</h3>
+<button type="button" class="find-x" id="find-x" aria-label="Close">✕</button>
+</div>
+<div class="find-apps">
+<div class="find-tile-wrap"><span class="find-tile find-flag" id="find-flag">🌐</span><span class="find-name" id="find-country-name"></span></div>
+<span class="find-plus" aria-hidden="true">+</span>
+<div class="find-tile-wrap"><span class="find-tile find-app-tile" id="find-app-tile"></span><span class="find-name" id="find-app-name"></span></div>
+</div>
+<div class="find-status-row">
+<div class="find-status" id="find-status">Attempt 1 of 600 • retrying...</div>
+<button type="button" class="btn find-cancel" id="find-cancel">Cancel Search</button>
+</div>
+<div class="find-other" id="find-other" hidden>
+<p class="find-other-title">Or try another country</p>
+<div class="find-other-list" id="find-other-list"></div>
+</div>
+</div>
+</div>
+
 <section class="card">
 <div class="section-head"><h2>Select an app</h2><span class="muted" id="svc-count"></span></div>
 <div id="svc-grid" class="svc-grid"></div>
@@ -876,28 +899,172 @@ app.get('/', needLogin, async (req, res) => {
       })
       .catch(function(){ if (active === code && !c) showCountries([], 'Country prices are not available right now.'); });
   }
-  function buy(code){
-    var c = countries.filter(function(x){ return String(x.country) === String(code); })[0];
-    if (!c || buyingCode) return;
-    buyingCode = code; renderCountries(); setAlert('');
-    fetch('/buy', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ service: active, country: String(c.country) }) })
-      .then(function(r){ return r.json(); })
-      .then(function(d){
-        if (d.orderId) { window.location.href = '/order/' + d.orderId; return; }
-        if (d.lowBalance) { window.location.href = '/wallet?lowbal=1'; return; }
-        buyingCode = null; renderCountries();
-        setAlert(d.error || 'This number is out of stock at this time.', true);
+  // ----- "Finding Number..." modal: real retry loop on the server -----
+  var find = null;         // active search: { id, service, country, price, maxAttempts, attempts }
+  var findPoll = null, findTick = null, findOtherTimer = null;
+  var findLeftBase = 0, findBaseAt = 0, findBusy = false, findSwitching = false;
+  function svcByCode(code){ return services.filter(function(s){ return s.code === code; })[0] || null; }
+  function countryByCode(code){ return countries.filter(function(c){ return String(c.country) === String(code); })[0] || null; }
+  function findStopTimers(){
+    if (findPoll) { clearInterval(findPoll); findPoll = null; }
+    if (findTick) { clearInterval(findTick); findTick = null; }
+    if (findOtherTimer) { clearTimeout(findOtherTimer); findOtherTimer = null; }
+  }
+  function findSetHeader(svcCode, countryCode){
+    var c = countryByCode(countryCode), s = svcByCode(svcCode);
+    $('find-flag').textContent = c && c.flag ? c.flag : '🌐';
+    $('find-country-name').textContent = c && c.name ? c.name : ('Country ' + countryCode);
+    $('find-app-tile').innerHTML = svcLogo(s || { name: svcCode, code: svcCode });
+    $('find-app-name').textContent = s && s.name ? s.name : svcCode;
+  }
+  function findStatusText(){
+    if (!find) return '';
+    var left = Math.max(0, findLeftBase - Math.floor((Date.now() - findBaseAt) / 1000));
+    var tail = left > 30 ? 'retrying...' : (left + 's left');
+    return 'Attempt ' + Math.max(1, find.attempts) + ' of ' + find.maxAttempts + ' • ₹' + Number(find.price).toFixed(2) + ' • ' + tail;
+  }
+  function findTickFn(){ var el = $('find-status'); if (el && find) el.textContent = findStatusText(); }
+  function renderOtherCountries(){
+    var cur = find ? String(find.country) : '';
+    var list = countries.filter(function(c){ return String(c.country) !== cur; })
+      .slice().sort(function(a, b){ return Number(a.price) - Number(b.price); }).slice(0, 10);
+    $('find-other-list').innerHTML = list.length ? list.map(function(c){
+      return '<button type="button" class="find-country-row" data-country="' + esc(c.country) + '"><span class="find-flag-row">' + esc(c.flag || '🌐') + '</span><span class="find-row-name">' + esc(c.name) + '</span><span class="find-row-price">₹' + Number(c.price).toFixed(2) + '</span></button>';
+    }).join('') : '';
+    $('find-other').hidden = !list.length;
+  }
+  function showOther(){ if (!find || !$('find-other').hidden) return; renderOtherCountries(); }
+  function findClose(){
+    findStopTimers();
+    $('find-back').hidden = true;
+    document.body.classList.remove('find-open');
+    find = null; buyingCode = null; findBusy = false; findSwitching = false;
+    renderCountries();
+  }
+  function findShowError(msg){
+    findClose();
+    setAlert(msg || 'This number is out of stock at this time.', true);
+  }
+  function findPollOnce(){
+    if (!find) return;
+    var sid = find.id;
+    fetch('/api/buy/search/' + sid + '/status', { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
+      .then(function(x){
+        if (!find || find.id !== sid) return;
+        var d = x.d || {};
+        if (!x.ok || (d.error && !d.state)) {
+          findShowError(d.error || 'Search stopped. Your money is back in your wallet.');
+          return;
+        }
+        find.attempts = Number(d.attempts) || find.attempts;
+        findLeftBase = Number(d.secondsLeft); if (!isFinite(findLeftBase)) findLeftBase = 0;
+        findBaseAt = Date.now();
+        if (d.state === 'found' && d.orderId) { window.location.href = '/order/' + d.orderId; return; }
+        if (d.state === 'cancelled' || d.state === 'failed') { findShowError(d.error || 'Search stopped. Your money is back in your wallet.'); return; }
+        findTickFn();
+        if (find.attempts >= 2) showOther();
+      })
+      .catch(function(){ /* try again on the next poll */ });
+  }
+  function startFind(svcCode, countryCode){
+    if (findBusy || findSwitching || find) return;
+    var c = countryByCode(countryCode);
+    if (!c) return;
+    buyingCode = countryCode; renderCountries(); setAlert('');
+    $('find-back').hidden = false;
+    document.body.classList.add('find-open');
+    findSetHeader(svcCode, countryCode);
+    $('find-other').hidden = true;
+    $('find-status').textContent = 'Attempt 1 of 600 • ₹' + Number(c.price).toFixed(2) + ' • retrying...';
+    var cancelBtn = $('find-cancel'); cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Search';
+    findBusy = true;
+    fetch('/api/buy/search/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ service: svcCode, country: String(c.country) }) })
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
+      .then(function(x){
+        findBusy = false;
+        var d = x.d || {};
+        if (!x.ok || d.error || !d.id) {
+          if (d.lowBalance) { window.location.href = '/wallet?lowbal=1'; return; }
+          findClose();
+          setAlert(d.error || 'This number is out of stock at this time.', true);
+          return;
+        }
+        find = { id: d.id, service: svcCode, country: String(c.country), price: Number(d.price), maxAttempts: Number(d.maxAttempts) || 600, attempts: Number(d.attempts) || 0 };
+        findLeftBase = Number(d.secondsLeft) || 0; findBaseAt = Date.now();
+        findTickFn();
+        findOtherTimer = setTimeout(showOther, 2500);
+        findTick = setInterval(findTickFn, 250);
+        findPoll = setInterval(findPollOnce, 700);
+        findPollOnce();
       })
       .catch(function(){
-        buyingCode = null; renderCountries();
-        setAlert('This number is out of stock at this time.', true);
+        findBusy = false;
+        findClose();
+        setAlert('Could not reach the server. Please try again.', true);
       });
+  }
+  // Cancel Search / X: stops the retry loop and gives the held money back.
+  function cancelFind(){
+    if (!find) { findClose(); return; }
+    var sid = find.id;
+    var btn = $('find-cancel'); btn.disabled = true; btn.textContent = 'Cancelling...';
+    findStopTimers();
+    fetch('/api/buy/search/' + sid + '/cancel', { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, cache: 'no-store' })
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
+      .then(function(x){
+        var d = x.d || {};
+        if (d.state === 'found' && d.orderId) { window.location.href = '/order/' + d.orderId; return; }
+        findClose();
+      })
+      .catch(function(){
+        if (!find) return;
+        if (btn) { btn.disabled = false; btn.textContent = 'Cancel Search'; }
+        findTick = setInterval(findTickFn, 250);
+        findPoll = setInterval(findPollOnce, 700);
+      });
+  }
+  // Tap a country in "Or try another country": stop this search, start the same app there.
+  function switchFindCountry(countryCode){
+    if (!find || findSwitching || findBusy) return;
+    if (String(countryCode) === String(find.country)) return;
+    var svcCode = find.service, sid = find.id;
+    findSwitching = true;
+    findStopTimers();
+    fetch('/api/buy/search/' + sid + '/cancel', { method: 'POST', headers: { 'Accept': 'application/json', 'Content-Type': 'application/json' }, cache: 'no-store' })
+      .then(function(r){ return r.json().catch(function(){ return {}; }); })
+      .then(function(d){
+        if (d && d.state === 'found' && d.orderId) { window.location.href = '/order/' + d.orderId; return; }
+        find = null; findSwitching = false; buyingCode = null;
+        startFind(svcCode, countryCode);
+      })
+      .catch(function(){
+        find = null; findSwitching = false; buyingCode = null;
+        findClose();
+        setAlert('Could not reach the server. Please try again.', true);
+      });
+  }
+  function buy(code){
+    var c = countryByCode(code);
+    if (!c || buyingCode) return;
+    startFind(active, String(c.country));
   }
   document.addEventListener('click', function(e){
     var b = e.target.closest ? e.target.closest('.svc-card') : null;
     if (b) { loadCountries(b.getAttribute('data-code')); $('country-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     var buyBtn = e.target.closest ? e.target.closest('.buy-btn') : null;
     if (buyBtn) buy(buyBtn.getAttribute('data-country'));
+  });
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('#find-cancel') || t.closest('#find-x')) { cancelFind(); return; }
+    if (t.id === 'find-back') { cancelFind(); return; }
+    var row = t.closest('.find-country-row');
+    if (row) switchFindCountry(row.getAttribute('data-country'));
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'Escape' && !$('find-back').hidden) cancelFind();
   });
   $('svc-more').addEventListener('click', function(){ showAll = !showAll; renderServices(); });
   $('country-more').addEventListener('click', function(){ showAllCountries = !showAllCountries; renderCountries(); });
@@ -1019,6 +1186,152 @@ app.post('/buy', needLogin, async (req, res) => {
   const info = db.prepare(`INSERT INTO orders (user_id, activation_id, service, country, phone, price, cost, created_at) VALUES (?,?,?,?,?,?,?,?)`)
     .run(uid, String(activationId), service, String(country), String(phone), price, sp, Date.now());
   res.json({ orderId: info.lastInsertRowid });
+});
+
+// ---------- "Finding Number..." search: real retry loop with a wallet hold ----------
+// The user's price is held when the search starts. Each attempt really calls
+// SastaSMS getNumber. When a number comes, the hold becomes an order. When the
+// user cancels or the search fails/times out, the hold goes back to the wallet.
+const SEARCH_MAX_ATTEMPTS = 600;
+const SEARCH_WINDOW_MS = 5 * 60 * 1000; // one search runs for at most 5 minutes
+const SEARCH_RETRY_MS = 2500;            // wait between failed attempts
+const SEARCH_FAIL_MSG = 'No number was found right now. Your money is back in your wallet.';
+const SEARCH_CANCEL_MSG = 'Search cancelled. Your money is back in your wallet.';
+const needBuyLogin = (req, res, next) => req.session.userId ? next() : res.status(401).json({ error: 'Please log in.' });
+
+// Give the held money back once and close the search. Only a searching row can be closed.
+function releaseSearchHold(id, status, error) {
+  let refunded = 0;
+  db.transaction(() => {
+    const h = db.prepare('SELECT * FROM number_searches WHERE id = ?').get(id);
+    if (!h || h.status !== 'searching') return;
+    const r = db.prepare('UPDATE number_searches SET status = ?, error = ?, updated_at = ? WHERE id = ? AND status = ?')
+      .run(status, error || null, Date.now(), id, 'searching');
+    if (r.changes) {
+      db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(h.price, h.user_id);
+      refunded = h.price;
+    }
+  })();
+  return refunded;
+}
+
+async function runSearchLoop(id) {
+  const h = db.prepare('SELECT * FROM number_searches WHERE id = ?').get(id);
+  if (!h || h.status !== 'searching') return;
+  const { user_id: uid, service, country, price, cost } = h;
+  while (true) {
+    const cur = db.prepare('SELECT status, attempts, expires_at FROM number_searches WHERE id = ?').get(id);
+    if (!cur || cur.status !== 'searching') break;
+    if (cur.attempts >= SEARCH_MAX_ATTEMPTS || Date.now() >= cur.expires_at) {
+      releaseSearchHold(id, 'failed', SEARCH_FAIL_MSG);
+      break;
+    }
+    db.prepare('UPDATE number_searches SET attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = ?')
+      .run(Date.now(), id, 'searching');
+    let r = {};
+    try { r = await sasta.getNumber(service, country, cost); } catch (e) { r = {}; }
+    const now = db.prepare('SELECT status FROM number_searches WHERE id = ?').get(id);
+    const activationId = r && (r.activationId || r.activation_id || r.id);
+    const phone = r && (r.phone || r.phone_number || r.number);
+    if (!now || now.status !== 'searching') {
+      // The search was cancelled while the supplier call was running.
+      // Free the number at SastaSMS if one came back.
+      if (activationId) { try { await sasta.setStatus(String(activationId), 8); } catch (e) {} }
+      break;
+    }
+    if (activationId && phone) {
+      let orderId = null;
+      db.transaction(() => {
+        const upd = db.prepare("UPDATE number_searches SET status = 'found', updated_at = ? WHERE id = ? AND status = 'searching'")
+          .run(Date.now(), id);
+        if (!upd.changes) return;
+        const info = db.prepare(`INSERT INTO orders (user_id, activation_id, service, country, phone, price, cost, created_at) VALUES (?,?,?,?,?,?,?,?)`)
+          .run(uid, String(activationId), service, String(country), String(phone), price, cost, Date.now());
+        orderId = info.lastInsertRowid;
+        db.prepare('UPDATE number_searches SET order_id = ? WHERE id = ?').run(orderId, id);
+      })();
+      if (orderId) break;
+      // Cancelled in the same moment: free the supplier number and the hold was already returned.
+      try { await sasta.setStatus(String(activationId), 8); } catch (e) {}
+      break;
+    }
+    // No number / supplier error: wait a little, then try again.
+    const left = Math.max(0, cur.expires_at - Date.now());
+    if (left <= 0) { releaseSearchHold(id, 'failed', SEARCH_FAIL_MSG); break; }
+    await new Promise(res => setTimeout(res, Math.min(SEARCH_RETRY_MS, left)));
+  }
+}
+
+// After a crash or restart, no loop is running for old searching rows: return their holds.
+try {
+  for (const h of db.prepare("SELECT id FROM number_searches WHERE status = 'searching'").all()) {
+    releaseSearchHold(h.id, 'cancelled', 'Server restarted. Your money is back in your wallet.');
+  }
+} catch (e) {}
+
+app.post('/api/buy/search/start', needBuyLogin, async (req, res) => {
+  if (!sastaReady()) return res.json({ error: 'Number service is not set up yet.' });
+  const service = String(req.body.service || '').trim();
+  const country = String(req.body.country || '').trim();
+  if (!service || !country) return res.json({ error: 'Please pick an app and a country.' });
+  const uid = req.session.userId;
+  const old = db.prepare("SELECT id FROM number_searches WHERE user_id = ? AND status = 'searching' LIMIT 1").get(uid);
+  if (old) return res.json({ error: 'Please wait, your last purchase is still running.' });
+
+  let realSp = null;
+  try { realSp = extractSupplierPrice(await sasta.getPrices(service), country, service); } catch (e) { realSp = null; }
+  if (realSp === null || !Number.isFinite(realSp)) return res.json({ error: 'Price list is not available right now.' });
+  const price = sellPrice(country, realSp, service);
+  if (!(realSp < price)) {
+    console.log('[search] user ' + uid + ' ' + service + '/' + country + ' refused: cost ' + realSp + ' >= price ' + price);
+    return res.json({ error: OUT_OF_STOCK_MSG });
+  }
+  const user = db.prepare('SELECT balance FROM users WHERE id = ?').get(uid);
+  if (!user || user.balance < price) {
+    console.log('[search] user ' + uid + ' ' + service + '/' + country + ' refused: low balance ' + (user && user.balance) + ' < ' + price);
+    return res.json({ error: 'Balance is low. Please add money to your wallet.', lowBalance: true });
+  }
+  const now = Date.now();
+  let id = null;
+  try {
+    db.transaction(() => {
+      const r = db.prepare('UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?').run(price, uid, price);
+      if (!r.changes) throw new Error('LOW_BALANCE');
+      const info = db.prepare(`INSERT INTO number_searches (user_id, service, country, price, cost, max_attempts, attempts, status, created_at, expires_at, updated_at) VALUES (?,?,?,?,?,?,0,'searching',?,?,?)`)
+        .run(uid, service, country, price, realSp, SEARCH_MAX_ATTEMPTS, now, now + SEARCH_WINDOW_MS, now);
+      id = info.lastInsertRowid;
+    })();
+  } catch (e) {
+    return res.json({ error: 'Balance is low. Please add money to your wallet.', lowBalance: true });
+  }
+  runSearchLoop(id).catch(err => {
+    console.log('[search] loop error for ' + id + ': ' + ((err && err.message) || err));
+    releaseSearchHold(id, 'failed', SEARCH_FAIL_MSG);
+  });
+  res.json({ id, price, maxAttempts: SEARCH_MAX_ATTEMPTS, attempts: 0, secondsLeft: Math.ceil(SEARCH_WINDOW_MS / 1000) });
+});
+
+app.get('/api/buy/search/:id/status', needBuyLogin, (req, res) => {
+  let h = db.prepare('SELECT * FROM number_searches WHERE id = ? AND user_id = ?').get(req.params.id, req.session.userId);
+  if (!h) return res.status(404).json({ error: 'Not found' });
+  if (h.status === 'searching' && Date.now() >= h.expires_at) {
+    releaseSearchHold(h.id, 'failed', SEARCH_FAIL_MSG);
+    h = db.prepare('SELECT * FROM number_searches WHERE id = ?').get(h.id);
+  }
+  res.json({
+    id: h.id, state: h.status, attempts: h.attempts, maxAttempts: h.max_attempts,
+    price: h.price, secondsLeft: Math.max(0, Math.ceil((h.expires_at - Date.now()) / 1000)),
+    orderId: h.order_id || null, error: h.error || null
+  });
+});
+
+app.post('/api/buy/search/:id/cancel', needBuyLogin, (req, res) => {
+  const h = db.prepare('SELECT * FROM number_searches WHERE id = ? AND user_id = ?').get(req.params.id, req.session.userId);
+  if (!h) return res.status(404).json({ error: 'Not found' });
+  if (h.status === 'found' && h.order_id) return res.json({ ok: false, state: 'found', orderId: h.order_id });
+  if (h.status !== 'searching') return res.json({ ok: true, state: h.status, refunded: 0 });
+  const refunded = releaseSearchHold(h.id, 'cancelled', SEARCH_CANCEL_MSG);
+  res.json({ ok: true, state: 'cancelled', refunded });
 });
 
 // created_at is saved as milliseconds (Date.now()). A very old row can hold
