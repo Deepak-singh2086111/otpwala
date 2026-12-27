@@ -68,7 +68,20 @@ CREATE TABLE IF NOT EXISTS wallet_adjustments (
   user_id INTEGER NOT NULL,
   amount REAL NOT NULL,
   reason TEXT NOT NULL DEFAULT '',
+  old_balance REAL,
+  new_balance REAL,
+  actor TEXT NOT NULL DEFAULT 'admin',
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Admin price overrides (manual selling prices). A row with service='' applies to
+-- every app for that country. These win over the default 2.5x cost price.
+CREATE TABLE IF NOT EXISTS price_overrides (
+  country TEXT NOT NULL,
+  service TEXT NOT NULL DEFAULT '',
+  price REAL NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (country, service)
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -184,6 +197,18 @@ try {
 // Older site.db files have no terms_accepted_at column for users. Add it.
 if (!userCols.some(c => c.name === 'terms_accepted_at')) {
   db.exec('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT');
+}
+
+// Older site.db files have no old_balance/new_balance/actor columns for wallet_adjustments. Add them.
+const adjCols = db.prepare('PRAGMA table_info(wallet_adjustments)').all();
+if (!adjCols.some(c => c.name === 'old_balance')) {
+  db.exec('ALTER TABLE wallet_adjustments ADD COLUMN old_balance REAL');
+}
+if (!adjCols.some(c => c.name === 'new_balance')) {
+  db.exec('ALTER TABLE wallet_adjustments ADD COLUMN new_balance REAL');
+}
+if (!adjCols.some(c => c.name === 'actor')) {
+  db.exec("ALTER TABLE wallet_adjustments ADD COLUMN actor TEXT NOT NULL DEFAULT 'admin'");
 }
 
 module.exports = db;

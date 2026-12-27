@@ -213,6 +213,7 @@ ${WA_FLOAT}
 <nav class="admin-nav" aria-label="Admin menu">
 <a class="admin-nav-link${adminActive === 'payments' ? ' is-active' : ''}" href="${esc(process.env.ADMIN_PATH)}">Pending payments</a>
 <a class="admin-nav-link${adminActive === 'customers' ? ' is-active' : ''}" href="/admin/customers">Customers</a>
+<a class="admin-nav-link${adminActive === 'prices' ? ' is-active' : ''}" href="/admin/prices">Prices</a>
 <a class="admin-nav-link" href="/">Home</a>
 <a class="admin-nav-link admin-nav-out" href="/logout">Log out</a>
 </nav>
@@ -471,7 +472,7 @@ function buildCountryList(data, service) {
 function seededCountries(service) {
   if (!service) return [];
   const rows = db.prepare('SELECT country, price FROM country_prices WHERE service = ?').all(String(service));
-  const out = rows.map(r => ({ country: String(r.country), price: r.price, ...countryMeta(r.country) }));
+  const out = rows.map(r => { const ov = getPriceOverride(r.country, service); return { country: String(r.country), price: ov ? ov.price : r.price, ...countryMeta(r.country) }; });
   out.sort((a, b) => a.price - b.price);
   return out;
 }
@@ -627,12 +628,27 @@ app.post('/forgot-password', (req, res) => {
 const CANCEL_AFTER_MS = 5 * 60 * 1000; // cancel button opens after 5 minutes
 const LIFE_MS = 20 * 60 * 1000;        // number lives 20 minutes
 
+// Admin price override: app + country first, then a country-wide row (all apps).
+// Overrides come from price_overrides and always win over the computed price.
+function getPriceOverride(country, service) {
+  try {
+    if (service != null && String(service) !== '') {
+      const one = db.prepare('SELECT price, updated_at FROM price_overrides WHERE country = ? AND service = ?').get(String(country), String(service));
+      if (one && Number(one.price) > 0) return { price: Math.round(Number(one.price) * 100) / 100, scope: 'app', updatedAt: one.updated_at };
+    }
+    const all = db.prepare("SELECT price, updated_at FROM price_overrides WHERE country = ? AND service = ''").get(String(country));
+    if (all && Number(all.price) > 0) return { price: Math.round(Number(all.price) * 100) / 100, scope: 'country', updatedAt: all.updated_at };
+  } catch (e) {}
+  return null;
+}
+
 // Price shown to the user for one country.
-// A fixed own price (row in country_prices) is used only when it is above the
-// live supplier price. When no fixed own price is set, the supplier cost is
-// used with the default commission from settings (150% = 2.5x cost), rounded to paise.
-// The price is never below cost: it is always at least supplier price + 0.01.
-function sellPrice(country, supplierPrice, service) {
+// 1. A manual admin override (price_overrides) wins, even if it is below cost.
+// 2. A fixed own price (row in country_prices) is used only when it is above the
+//    live supplier price.
+// 3. Default: supplier cost + default commission from settings (150% = 2.5x cost),
+//    rounded to paise, and never below supplier price + 0.01.
+function baseSellPrice(country, supplierPrice, service) {
   const above = p => p > supplierPrice;
   if (service != null) {
     const one = db.prepare('SELECT price FROM country_prices WHERE country = ? AND service = ?').get(String(country), String(service));
@@ -645,6 +661,22 @@ function sellPrice(country, supplierPrice, service) {
   let p = Math.round(supplierPrice * (1 + pct / 100) * 100) / 100;
   if (!(p > supplierPrice)) p = Math.round((supplierPrice + 0.01) * 100) / 100;
   return p;
+}
+function sellPrice(country, supplierPrice, service) {
+  const ov = getPriceOverride(country, service);
+  if (ov) return ov.price;
+  return baseSellPrice(country, supplierPrice, service);
+}
+
+// Admin price changes must show at once on the buy page and in app min prices.
+function clearPriceCaches() {
+  try { countryCache.clear(); } catch (e) {}
+  try { minPriceCache.clear(); minPriceAt.clear(); } catch (e) {}
+  try { db.prepare('DELETE FROM service_min_prices').run(); } catch (e) {}
+  try {
+    const p = refreshMinPrices(SERVICES.filter(s => s.popular && s.code).map(s => s.code));
+    if (p && p.catch) p.catch(() => {});
+  } catch (e) {}
 }
 
 // ---------- Cached service and country lists ----------
@@ -2650,6 +2682,37 @@ function adminDepositCard(d, actionsHtml) {
 ${actionsHtml}</article>`;
 }
 
+// One wallet history row for the admin: who, amount, reason, old/new balance, time.
+function adminAdjCard(a) {
+  const amt = Number(a.amount) || 0;
+  const hasBal = a.old_balance != null && a.new_balance != null;
+  const bal = hasBal
+    ? 'Rs ' + Number(a.old_balance).toFixed(2) + ' → Rs ' + Number(a.new_balance).toFixed(2)
+    : 'Old record (balance not saved)';
+  return `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-email">${esc(a.email || ('User #' + a.user_id))}</span><span class="deposit-amt">${amt >= 0 ? '+' : '-'} Rs ${Math.abs(amt).toFixed(2)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Reason</span><span class="deposit-utr">${esc(a.reason || '')}</span></div>
+<div class="deposit-field"><span class="deposit-label">Wallet</span><span class="deposit-utr">${esc(bal)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Time</span><span class="deposit-utr">${esc(depositDate(a.created_at))} · by ${esc(a.actor || 'admin')}</span></div>
+</article>`;
+}
+
+// Apply one wallet change and save its history row (old and new balance included).
+// Negative balances are allowed: this lets admin take back an accidental credit
+// even after the customer already spent part of it.
+function applyWalletAdjust(uid, delta, reason) {
+  return db.transaction(() => {
+    const u = db.prepare('SELECT balance FROM users WHERE id = ?').get(uid);
+    if (!u) return null;
+    const before = Math.round((Number(u.balance) || 0) * 100) / 100;
+    const after = Math.round((before + Number(delta)) * 100) / 100;
+    db.prepare('UPDATE users SET balance = ? WHERE id = ?').run(after, uid);
+    db.prepare('INSERT INTO wallet_adjustments (user_id, amount, reason, old_balance, new_balance, actor) VALUES (?,?,?,?,?,?)')
+      .run(uid, Number(delta), String(reason || '').slice(0, 200), before, after, 'admin');
+    return { before, after };
+  })();
+}
+
 app.get(ADMIN, (req, res) => {
   if (!req.session.isAdmin) return res.send(page(req, 'SastaNumber Admin - Login', `<section class="card auth-card"><h2>Admin login</h2>
 <p class="muted">Enter the admin password to open pending payments.</p>
@@ -2663,7 +2726,7 @@ app.get(ADMIN, (req, res) => {
   const resetReqs = db.prepare(`SELECT r.*, u.name, u.email FROM password_resets r JOIN users u ON u.id=r.user_id WHERE r.status='pending' ORDER BY r.id DESC`).all();
   const upiRecharges = db.prepare(`SELECT r.*, u.email FROM recharges r JOIN users u ON u.id=r.user_id ORDER BY r.id DESC LIMIT 30`).all();
   const users = db.prepare('SELECT id, name, email, balance, last_seen FROM users ORDER BY id DESC LIMIT 100').all();
-  const recentAdj = db.prepare(`SELECT a.*, u.email FROM wallet_adjustments a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 15`).all();
+  const recentAdj = db.prepare(`SELECT a.*, u.email FROM wallet_adjustments a JOIN users u ON u.id=a.user_id ORDER BY a.id DESC LIMIT 100`).all();
   const stats = {
     users: db.prepare('SELECT COUNT(*) c FROM users').get().c,
     buyersToday: db.prepare('SELECT COUNT(DISTINCT user_id) c FROM orders WHERE created_at >= ?').get(dayStart).c,
@@ -2733,15 +2796,12 @@ app.get(ADMIN, (req, res) => {
 </form></article>`).join('') + `
 </div>
 
-<section class="card admin-summary">
-<div class="admin-head"><h2>Recent wallet adjustments</h2><span class="admin-count">${recentAdj.length ? recentAdj.length + ' shown' : 'None'}</span></div>
+<section class="card admin-summary" id="wallet-history">
+<div class="admin-head"><h2>Wallet change history</h2><span class="admin-count">${recentAdj.length ? recentAdj.length + ' shown' : 'None'}</span></div>
+<p class="admin-note">Every manual wallet change and every reversed deposit is saved here: customer, amount, reason, time, old balance and new balance.</p>
 </section>
 ` +
-    (recentAdj.length ? `<div class="deposit-list">` + recentAdj.map(a => `<article class="deposit-item">
-<div class="deposit-top"><span class="deposit-amt">${a.amount > 0 ? '+' : ''} Rs ${Number(a.amount).toFixed(2)}</span><span class="deposit-date">${depositDate(a.created_at)}</span></div>
-<div class="deposit-field"><span class="deposit-label">User</span><span class="deposit-email">${esc(a.email)}</span></div>
-<div class="deposit-field"><span class="deposit-label">Reason</span><span class="deposit-utr">${esc(a.reason)}</span></div>
-</article>`).join('') + `</div>`
+    (recentAdj.length ? `<div class="deposit-list">` + recentAdj.map(adminAdjCard).join('') + `</div>`
       : '') +
     `
 <section class="card admin-summary" id="auto-upi-recharges">
@@ -2765,16 +2825,18 @@ app.post(ADMIN, authLimiter, (req, res) => {
 });
 
 app.post(ADMIN + '/deposit/:id', needAdmin, (req, res) => {
+  const back = String(req.body.back || '');
+  const doneUrl = back.startsWith('/admin/customers') ? back : ADMIN;
   if (req.body.do === 'undo') {
-    // Undo an approved deposit: take the money back once and mark it rejected
+    // Reverse an approved deposit: take that credit back once and mark it rejected.
+    // The wallet may go to zero or below; the history row records old and new balance.
     db.transaction(() => {
       const d = db.prepare("SELECT * FROM deposits WHERE id=? AND status='approved'").get(req.params.id);
       if (!d) return;
       db.prepare("UPDATE deposits SET status='rejected' WHERE id=?").run(d.id);
-      db.prepare('UPDATE users SET balance = balance - ? WHERE id=?').run(d.amount, d.user_id);
-      db.prepare('INSERT INTO wallet_adjustments (user_id, amount, reason) VALUES (?,?,?)').run(d.user_id, -d.amount, 'Deposit #' + d.id + ' undone by admin');
+      applyWalletAdjust(d.user_id, -d.amount, 'Deposit #' + d.id + ' undone by admin');
     })();
-    return res.redirect(ADMIN);
+    return res.redirect(doneUrl);
   }
   db.transaction(() => {
     const d = db.prepare("SELECT * FROM deposits WHERE id=? AND status='pending'").get(req.params.id);
@@ -2783,7 +2845,7 @@ app.post(ADMIN + '/deposit/:id', needAdmin, (req, res) => {
     db.prepare('UPDATE deposits SET status=? WHERE id=?').run(ok ? 'approved' : 'rejected', d.id);
     if (ok) db.prepare('UPDATE users SET balance=balance+? WHERE id=?').run(d.amount, d.user_id);
   })();
-  res.redirect(ADMIN);
+  res.redirect(doneUrl);
 });
 
 // Admin sets a new password for a forgot-password request. The old password stops working.
@@ -2808,12 +2870,213 @@ app.post(ADMIN + '/user/:id/adjust', needAdmin, (req, res) => {
   const reason = String(req.body.reason || '').trim();
   const u = db.prepare('SELECT id FROM users WHERE id = ?').get(req.params.id);
   if (u && Number.isFinite(delta) && delta !== 0 && reason) {
-    db.transaction(() => {
-      db.prepare('UPDATE users SET balance = balance + ? WHERE id = ?').run(delta, u.id);
-      db.prepare('INSERT INTO wallet_adjustments (user_id, amount, reason) VALUES (?,?,?)').run(u.id, delta, reason.slice(0, 200));
-    })();
+    applyWalletAdjust(u.id, delta, reason);
   }
-  res.redirect(ADMIN);
+  const back = String(req.body.back || '');
+  res.redirect(back.startsWith('/admin/customers') ? back : ADMIN);
+});
+
+// ---------- Admin: live price control ----------
+
+// One row for the admin price table: supplier cost, default 2.5x price, current
+// selling price and any manual override. Nothing here changes what customers pay
+// until the override is saved; sellPrice() is the one source of truth.
+function adminPriceRow(country, sp, service, availRaw) {
+  const m = countryMeta(country);
+  return {
+    country: String(country), name: m.name, flag: m.flag, cost: sp,
+    base: baseSellPrice(country, sp, service),
+    price: sellPrice(country, sp, service),
+    override: getPriceOverride(country, service),
+    available: availRaw === 999 ? null : availRaw
+  };
+}
+function buildAdminPriceRows(data, service) {
+  if (!data || typeof data !== 'object') return null;
+  let src = data;
+  if (!Array.isArray(src) && src.data && typeof src.data === 'object') src = src.data;
+  else if (!Array.isArray(src) && src.prices && typeof src.prices === 'object') src = src.prices;
+  const out = [];
+  if (Array.isArray(src)) {
+    for (const item of src) {
+      if (!item || typeof item !== 'object') continue;
+      const country = item.country ?? item.id ?? item.code;
+      if (country == null || String(country) === '*') continue;
+      const sp = extractSupplierPrice([item], country, service);
+      if (sp === null) continue;
+      out.push(adminPriceRow(country, sp, service, extractSupplierCount([item], country, service)));
+    }
+  } else {
+    for (const country of Object.keys(src)) {
+      if (String(country) === '*') continue;
+      const sp = extractSupplierPrice(src, country, service);
+      if (sp === null) continue;
+      out.push(adminPriceRow(country, sp, service, extractSupplierCount(src, country, service)));
+    }
+  }
+  out.sort((a, b) => a.price - b.price);
+  return out;
+}
+
+app.get('/admin/prices', needAdmin, async (req, res) => {
+  const picked = String(req.query.service || 'wa');
+  const svcList = SERVICES;
+  const svc = svcList.find(s => s.code === picked) || svcList[0];
+  const service = svc.code;
+  let rows = [];
+  let notice = '';
+  if (!sastaReady()) {
+    notice = 'Number service is not set up. Showing saved prices.';
+    rows = seededCountries(service).map(c => {
+      const sp = Number(c.price) || 0;
+      const ov = getPriceOverride(c.country, service);
+      const m = countryMeta(c.country);
+      return { country: String(c.country), name: m.name, flag: m.flag, cost: null, base: sp, price: ov ? ov.price : sp, override: ov, available: c.available };
+    });
+  } else {
+    let data = null;
+    try { data = await sasta.getPrices(service); } catch (e) { data = null; }
+    rows = buildAdminPriceRows(data, service);
+    if (!rows || !rows.length) {
+      rows = seededCountries(service).map(c => {
+        const sp = Number(c.price) || 0;
+        const ov = getPriceOverride(c.country, service);
+        const m = countryMeta(c.country);
+        return { country: String(c.country), name: m.name, flag: m.flag, cost: null, base: sp, price: ov ? ov.price : sp, override: ov, available: c.available };
+      });
+      notice = 'Live price list is not available right now. Showing saved prices.';
+    }
+  }
+  const countryOverrides = db.prepare("SELECT country, price FROM price_overrides WHERE service = '' ORDER BY country").all();
+  const allCountries = Object.keys(COUNTRY_META)
+    .map(code => ({ code: String(code), ...countryMeta(code) }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const countryOptions = allCountries.map(c => `<option value="${esc(c.code)}">${esc(c.flag + ' ' + c.name + ' (' + c.code + ')')}</option>`).join('');
+  const svcOptions = svcList.map(s => `<option value="${esc(s.code)}"${s.code === service ? ' selected' : ''}>${esc(s.name)} (${esc(s.code)})</option>`).join('');
+  const err = String(req.query.err || '');
+  const savedMsg = req.query.saved === '1' ? '<section class="card admin-summary"><p class="ok">Price saved. The buy page shows the new price now.</p></section>'
+    : req.query.reset === '1' ? '<section class="card admin-summary"><p class="ok">Override removed. The default price is active again.</p></section>'
+    : err ? `<section class="card admin-summary"><p class="err">${esc(err)}</p></section>` : '';
+  const rowsHtml = rows.map(r => {
+    const ov = r.override;
+    const edited = ov ? `<span class="wallet-badge dep-approved">Edited</span> <span class="muted small">${ov.scope === 'country' ? 'country-wide' : 'this app'}</span>` : '<span class="muted">Default</span>';
+    const resetBtn = ov ? `<form method="post" action="/admin/prices/reset" class="deposit-actions adjust-form"><input type="hidden" name="country" value="${esc(r.country)}"><input type="hidden" name="service" value="${esc(service)}"><input type="hidden" name="returnService" value="${esc(service)}"><button class="btn btn-outline btn-sm">Reset</button></form>` : '';
+    const avail = r.available == null ? '' : ` <span class="muted small">(${Number(r.available).toLocaleString('en-IN')} avail)</span>`;
+    return `<tr>
+<td><b>${esc(r.flag + ' ' + r.name)}</b> <span class="cust-id">#${esc(r.country)}</span>${avail}</td>
+<td class="cust-num">${r.cost == null ? '—' : 'Rs ' + Number(r.cost).toFixed(2)}</td>
+<td class="cust-num">Rs ${Number(r.base).toFixed(2)}</td>
+<td class="cust-num"><b>Rs ${Number(r.price).toFixed(2)}</b></td>
+<td>${edited}</td>
+<td><form method="post" action="/admin/prices/set" class="deposit-actions adjust-form" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+<input type="hidden" name="service" value="${esc(service)}"><input type="hidden" name="country" value="${esc(r.country)}"><input type="hidden" name="returnService" value="${esc(service)}">
+<select class="input" name="action" style="width:auto;min-width:110px" aria-label="Change type">
+<option value="up_amt">Increase by Rs</option>
+<option value="down_amt">Decrease by Rs</option>
+<option value="up_pct">Increase by %</option>
+<option value="down_pct">Decrease by %</option>
+<option value="fixed">Set fixed Rs</option>
+</select>
+<input class="input" name="value" type="number" step="0.01" min="0.01" placeholder="Amount" style="width:96px" required>
+<button class="btn btn-primary btn-sm">Save</button>
+</form>${resetBtn}</td>
+</tr>`;
+  }).join('');
+  const countryOvHtml = countryOverrides.length ? '<div class="deposit-list">' + countryOverrides.map(o => {
+    const m = countryMeta(o.country);
+    return `<article class="deposit-item">
+<div class="deposit-top"><span class="deposit-email">${esc(m.flag + ' ' + m.name)} <span class="cust-id">#${esc(o.country)}</span></span><span class="deposit-amt">Rs ${Number(o.price).toFixed(2)}</span></div>
+<div class="deposit-field"><span class="deposit-label">Applies to</span><span class="deposit-utr">All apps (unless an app-specific override is set)</span></div>
+<form method="post" action="/admin/prices/reset" class="deposit-actions adjust-form"><input type="hidden" name="country" value="${esc(o.country)}"><input type="hidden" name="service" value=""><input type="hidden" name="returnService" value="${esc(service)}"><button class="btn btn-outline btn-sm">Reset country-wide price</button></form>
+</article>`;
+  }).join('') + '</div>' : '<p class="muted">No country-wide override is set. The default 2.5x price is used.</p>';
+  res.send(page(req, 'SastaNumber Admin - Prices', `${savedMsg}
+<section class="card admin-summary">
+<div class="admin-head"><h2>Live price control</h2><span class="admin-count">No restart needed</span></div>
+<p class="admin-note">Default price is supplier cost x 2.5 (150% commission). Choose an app, then raise or lower any country price by an amount or percent, or set a fixed price. A manual override wins over the default and is saved in the database. The buy page and the buy flow use the same price at once. If you set a price below supplier cost, customers see Out of stock until you raise it.</p>
+<form method="get" action="/admin/prices" class="deposit-actions adjust-form">
+<select class="input" name="service" onchange="this.form.submit()" aria-label="App">${svcOptions}</select>
+<noscript><button class="btn btn-primary">Show</button></noscript>
+</form>
+</section>
+
+<section class="card admin-summary">
+<div class="admin-head"><h2>Country-wide fixed price</h2><span class="admin-count">All apps</span></div>
+<p class="admin-note">Set one fixed selling price for every app in a country. An app-specific override for the same country still wins.</p>
+<form method="post" action="/admin/prices/set" class="deposit-actions adjust-form">
+<input type="hidden" name="service" value=""><input type="hidden" name="action" value="fixed"><input type="hidden" name="returnService" value="${esc(service)}">
+<select class="input" name="country" required>${countryOptions}</select>
+<input class="input" name="value" type="number" step="0.01" min="0.01" placeholder="Fixed price Rs" required>
+<button class="btn btn-primary">Save country-wide price</button>
+</form>
+${countryOvHtml}
+</section>
+
+<section class="card admin-summary">
+<div class="admin-head"><h2>${esc(svc.name)} prices</h2><span class="admin-count">${rows.length} countries</span></div>
+${notice ? `<p class="muted">${esc(notice)}</p>` : ''}
+</section>
+<section class="card">
+<div class="admin-table-wrap"><table class="cust-table">
+<thead><tr><th>Country</th><th>Supplier cost</th><th>Base (2.5x)</th><th>Selling price</th><th>Status</th><th>Change price</th></tr></thead>
+<tbody>${rowsHtml || '<tr><td colspan="6" class="muted">No countries found for this app.</td></tr>'}</tbody>
+</table></div>
+</section>
+<a class="btn btn-outline btn-block admin-shop-link" href="${esc(process.env.ADMIN_PATH)}">← Back to admin panel</a>`, { admin: true, adminActive: 'prices' }));
+});
+
+// Save one manual price override. service='' means country-wide (all apps).
+app.post('/admin/prices/set', needAdmin, async (req, res) => {
+  const service = String(req.body.service || '').trim();
+  const country = String(req.body.country || '').trim();
+  const action = String(req.body.action || '');
+  const val = Number(req.body.value);
+  const backSvc = String(req.body.returnService || service || 'wa');
+  const back = '/admin/prices?service=' + encodeURIComponent(backSvc);
+  const fail = m => res.redirect(back + '&err=' + encodeURIComponent(m));
+  if (!country) return fail('Pick a country.');
+  if (!Number.isFinite(val) || !(val > 0)) return fail('Enter a valid positive number.');
+  if (!['fixed', 'up_amt', 'down_amt', 'up_pct', 'down_pct'].includes(action)) return fail('Pick a valid change type.');
+  if (service === '') {
+    if (action !== 'fixed') return fail('A country-wide override only supports a fixed price.');
+    const fixed = Math.round(val * 100) / 100;
+    if (!(fixed >= 0.01)) return fail('The new price must be at least Rs 0.01.');
+    db.prepare(`INSERT INTO price_overrides (country, service, price, updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(country, service) DO UPDATE SET price=excluded.price, updated_at=excluded.updated_at`).run(country, '', fixed, Date.now());
+    clearPriceCaches();
+    return res.redirect(back + '&saved=1');
+  }
+  let sp = null;
+  if (sastaReady()) {
+    try { sp = extractSupplierPrice(await sasta.getPrices(service), country, service); } catch (e) { sp = null; }
+  }
+  const ov = getPriceOverride(country, service);
+  let cur = null;
+  if (sp !== null && Number.isFinite(sp)) cur = sellPrice(country, sp, service);
+  else if (ov) cur = ov.price;
+  if (cur == null) return fail('Current price is not available right now. Use "Set fixed Rs" instead.');
+  let next;
+  if (action === 'fixed') next = val;
+  else if (action === 'up_amt') next = cur + val;
+  else if (action === 'down_amt') next = cur - val;
+  else if (action === 'up_pct') next = cur * (1 + val / 100);
+  else next = cur * (1 - val / 100);
+  next = Math.round(next * 100) / 100;
+  if (!Number.isFinite(next) || next < 0.01) return fail('The new price must be at least Rs 0.01.');
+  if (next > 1000000) return fail('The new price is too high.');
+  db.prepare(`INSERT INTO price_overrides (country, service, price, updated_at) VALUES (?,?,?,?)
+    ON CONFLICT(country, service) DO UPDATE SET price=excluded.price, updated_at=excluded.updated_at`).run(country, service, next, Date.now());
+  clearPriceCaches();
+  res.redirect(back + '&saved=1');
+});
+
+app.post('/admin/prices/reset', needAdmin, (req, res) => {
+  const service = String(req.body.service || '').trim();
+  const country = String(req.body.country || '').trim();
+  const backSvc = String(req.body.returnService || service || 'wa');
+  if (country) db.prepare('DELETE FROM price_overrides WHERE country = ? AND service = ?').run(country, service);
+  clearPriceCaches();
+  res.redirect('/admin/prices?service=' + encodeURIComponent(backSvc) + '&reset=1');
 });
 
 // ---------- Admin: customers ----------
@@ -2908,8 +3171,13 @@ app.get('/admin/customers/:id', needAdmin, (req, res) => {
 <div class="wallet-hist-sub"><span>Order #${o.id}</span><span>${esc(num)}</span><span>${esc(shortDate(createdMs(o)))}</span><span class="order-badge st-${esc(o.status)}">${esc(st)}</span>${o.refunded ? '<span class="wallet-refund">Money returned</span>' : ''}</div>
 </article>`;
   }).join('') + '</div>' : '<p class="muted">No orders yet.</p>';
-  const depHtml = deposits.length ? '<div class="wallet-hist-list">' + deposits.map(d => walletDepositRow(d, undoneIds)).join('') + '</div>' : '<p class="muted">No deposits yet.</p>';
-  const adjHtml = adjustments.length ? '<div class="wallet-hist-list">' + adjustments.map(walletAdjRow).join('') + '</div>' : '<p class="muted">No wallet adjustments yet.</p>';
+  const depHtml = deposits.length ? '<div class="wallet-hist-list">' + deposits.map(d => {
+    const undoForm = d.status === 'approved'
+      ? `<form method="post" action="${ADMIN}/deposit/${d.id}" class="deposit-actions adjust-form" onsubmit="return confirm('Reverse this deposit approval and take Rs ${Number(d.amount).toFixed(2)} back from this wallet?')"><input type="hidden" name="back" value="/admin/customers/${u.id}"><button class="btn btn-danger btn-sm" name="do" value="undo">Reverse approval</button></form>`
+      : '';
+    return walletDepositRow(d, undoneIds) + undoForm;
+  }).join('') + '</div>' : '<p class="muted">No deposits yet.</p>';
+  const adjHtml = adjustments.length ? '<div class="wallet-hist-list">' + adjustments.map(a => adminAdjCard({ ...a, email: u.email })).join('') + '</div>' : '<p class="muted">No wallet adjustments yet.</p>';
   res.send(page(req, 'SastaNumber Admin - ' + u.name, `<section class="card admin-summary">
 <div class="admin-head"><h2>${esc(u.name)} <span class="cust-badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></h2><span class="admin-count">Customer #${u.id}</span></div>
 <p class="admin-note"><b>Email:</b> ${esc(u.email)} · <b>Joined:</b> ${esc(depositDate(u.created_at))} · <b>Last seen:</b> ${esc(seenDate(u.last_seen))}</p>
@@ -2921,6 +3189,17 @@ app.get('/admin/customers/:id', needAdmin, (req, res) => {
 <div class="admin-stat"><span class="admin-stat-num">${doneCount}</span><span class="admin-stat-label">OTP received</span></div>
 <div class="admin-stat"><span class="admin-stat-num">Rs ${totalSpent.toFixed(2)}</span><span class="admin-stat-label">Total spent</span></div>
 <div class="admin-stat"><span class="admin-stat-num">${deposits.length}</span><span class="admin-stat-label">Deposits</span></div>
+</section>
+
+<section class="card admin-summary" id="wallet-correction">
+<div class="admin-head"><h2>Correct wallet</h2><span class="admin-count">Add or deduct</span></div>
+<p class="admin-note">Use a minus sign to deduct, for example -35. Use a positive number to add, for example 50. The wallet can go below zero when you take back an accidental credit. Every change is saved in wallet history.</p>
+<form method="post" action="${ADMIN}/user/${u.id}/adjust" class="deposit-actions adjust-form">
+<input type="hidden" name="back" value="/admin/customers/${u.id}">
+<input class="input" name="amount" type="number" step="0.01" placeholder="e.g. -35 or 50" required>
+<input class="input" name="reason" placeholder="Reason" required>
+<button class="btn btn-primary">Apply</button>
+</form>
 </section>
 
 <section class="card">
