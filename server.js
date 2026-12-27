@@ -189,7 +189,7 @@ ${WA_FLOAT}
   if (s.userId) {
     const row = db.prepare('SELECT balance FROM users WHERE id = ?').get(s.userId);
     const chip = row ? `<a href="/wallet" class="wallet-chip" title="Wallet balance">Wallet: Rs ${row.balance.toFixed(2)}</a>` : '';
-    actions += `${chip}<a href="/orders" class="nav-link">Orders</a><a href="/logout" class="nav-link">Log out</a>`;
+    actions += `${chip}<a href="/orders" class="nav-link${opts.navActive === 'orders' ? ' is-active' : ''}">Orders</a><a href="/logout" class="nav-link">Log out</a>`;
   } else if (!s.isAdmin) {
     actions = `<a href="/login" class="nav-link">Log in</a><a href="/signup" class="btn btn-primary btn-sm">Sign up</a>`;
   } else {
@@ -1728,52 +1728,218 @@ ${appLogoChip(sm, 'order-app-icon')}
 </script>`));
 });
 
-// ---------- My orders ----------
+// ---------- Order History (My orders) ----------
 
-// All orders of this user, newest first. Each card shows the app icon and name.
+// CSV of the logged-in user's own orders. No other user's data is ever included.
+app.get('/orders/export.csv', needLogin, (req, res) => {
+  const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(req.session.userId);
+  const LABEL = { waiting: 'Active', done: 'Completed', cancelled: 'Cancelled', expired: 'Expired' };
+  const cell = v => {
+    let s = String(v == null ? '' : v);
+    if (/^[=+\-@]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
+  const lines = ['"Order ID","App","Service Code","Country","Phone","Price (INR)","Status","Refunded","OTP","Date (IST)","Activation ID"'];
+  for (const o of rows) {
+    const sm = serviceMeta(o.service);
+    const cm = countryMeta(o.country);
+    lines.push([
+      o.id, sm.name, o.service, cm.name, o.phone, Number(o.price || 0).toFixed(2),
+      LABEL[o.status] || o.status, o.refunded ? 'Yes' : 'No', o.code || '', shortDate(createdMs(o)), o.activation_id
+    ].map(cell).join(','));
+  }
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="sastanumber-order-history.csv"');
+  res.send('\ufeff' + lines.join('\r\n') + '\r\n');
+});
+
+app.get('/history', needLogin, (req, res) => res.redirect('/orders'));
+
+// History page: all real orders of the logged-in user. Filtering, search and
+// stats run in the browser on this user's own data only.
 app.get('/orders', needLogin, (req, res) => {
-  const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC LIMIT 100').all(req.session.userId);
-  const STATUS_LABEL = { waiting: 'Waiting for OTP', done: 'OTP received', cancelled: 'Cancelled & refunded', expired: 'Expired & refunded' };
-  const list = rows.map(o => {
+  const rows = db.prepare('SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC').all(req.session.userId);
+  const LABEL = { waiting: 'Active', done: 'Completed', cancelled: 'Cancelled', expired: 'Expired' };
+  const orders = rows.map(o => {
     const sm = serviceMeta(o.service);
     const cm = countryMeta(o.country);
     const ph = splitPhone(o.phone, o.country);
-    const repeatUrl = '/?service=' + encodeURIComponent(o.service) + '&country=' + encodeURIComponent(o.country);
-    const st = STATUS_LABEL[o.status] || o.status;
-    return `<article class="order-row card">
-<div class="order-app-head">
-${appLogoChip(sm, 'order-app-icon')}
-<div class="order-app-info"><span class="order-app-name">${esc(sm.name)}</span><span class="order-app-sub">Order #${o.id} · ${esc(cm.flag)} ${esc(cm.name)} · ${esc(shortDate(createdMs(o)))}</span></div>
-<span class="order-badge st-${esc(o.status)}">${esc(st)}</span>
+    const t = createdMs(o);
+    return {
+      id: o.id, service: o.service, serviceName: sm.name, logo: sm.logo || '', icon: sm.icon || '', color: sm.color || '#6366f1', dark: !!sm.dark,
+      countryName: cm.name, countryFlag: cm.flag, dial: ph.dial, number: ph.number, phone: o.phone,
+      price: Number(o.price) || 0, status: o.status, statusLabel: LABEL[o.status] || o.status,
+      code: o.code || '', activation: o.activation_id || '', refunded: o.refunded ? 1 : 0,
+      createdAt: t, dateText: shortDate(t), orderUrl: '/order/' + o.id
+    };
+  });
+  const boot = JSON.stringify({ orders }).replace(/</g, '\\u003c');
+  res.send(page(req, 'SastaNumber - Order History', `<section class="hist-head">
+<div class="hist-title">
+<span class="hist-title-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.91.34 1.85.57 2.81.7A2 2 0 0 1 22 16.92z"/></svg></span>
+<div><h1>Order History</h1><p class="muted hist-sub">All your number orders in one place</p></div>
 </div>
-<div class="order-row-info">
-<span class="order-phone-wrap"><span class="order-phone">${ph.dial ? esc(ph.dial) + ' ' : ''}${esc(ph.number)}</span><button type="button" class="btn btn-outline btn-sm copy-num" data-copy="${esc((ph.dial || '') + ph.number)}" aria-label="Copy number">Copy</button></span>
-<span class="order-price">Rs ${Number(o.price).toFixed(2)}</span>
+<div class="hist-actions">
+<a class="btn btn-outline btn-sm" href="/orders/export.csv" download>Export CSV</a>
+<button type="button" class="btn btn-primary btn-sm" id="hist-refresh">Refresh</button>
 </div>
-<div class="order-row-actions">
-<a class="btn btn-primary btn-sm" href="/order/${o.id}">View order</a>
-<a class="btn btn-outline btn-sm" href="${repeatUrl}">Repeat Order</a>
+</section>
+
+<section class="hist-stats" aria-label="Order summary">
+<div class="hist-stat"><span class="hist-stat-icon blue" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span><span class="hist-stat-num" id="stat-total">0</span><span class="hist-stat-label">Total Orders</span></div>
+<div class="hist-stat"><span class="hist-stat-icon green" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg></span><span class="hist-stat-num" id="stat-done">0</span><span class="hist-stat-label">Completed</span></div>
+<div class="hist-stat"><span class="hist-stat-icon red" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg></span><span class="hist-stat-num" id="stat-cancel">0</span><span class="hist-stat-label">Cancelled</span></div>
+<div class="hist-stat"><span class="hist-stat-icon orange" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3a4 4 0 0 0 0-8"/></svg></span><span class="hist-stat-num" id="stat-spent">₹0</span><span class="hist-stat-label">Total Spent</span></div>
+</section>
+
+<section class="card hist-filters" id="hist-filters" hidden>
+<div class="hist-search-wrap">
+<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+<input id="hist-q" class="input hist-search" type="search" placeholder="Search service, number, OTP" autocomplete="off">
 </div>
-</article>`;
-  }).join('');
-  res.send(page(req, 'SastaNumber - My orders', `<div class="orders-head"><h2>My orders</h2><span class="muted">${rows.length ? rows.length + (rows.length === 1 ? ' order' : ' orders') : ''}</span></div>
-${rows.length ? '<div class="orders-list">' + list + '</div>' : `<section class="card admin-empty"><h3>No orders yet.</h3><p class="muted">Buy a number from the home page. Your orders will show here with the app name and icon.</p><a class="btn btn-primary btn-block" href="/">Buy a number</a></section>`}
-<a class="btn btn-outline btn-block admin-shop-link" href="/">Back to home</a>
+<div class="hist-chips" id="hist-chips" role="group" aria-label="Filter by status">
+<button type="button" class="hist-chip is-active" data-status="all">All</button>
+<button type="button" class="hist-chip" data-status="waiting">Active</button>
+<button type="button" class="hist-chip" data-status="done">Completed</button>
+<button type="button" class="hist-chip" data-status="cancelled">Cancelled</button>
+<button type="button" class="hist-chip" data-status="expired">Expired</button>
+</div>
+<div class="hist-dates">
+<label class="hist-date"><span>From</span><input type="date" id="hist-from" class="input"></label>
+<label class="hist-date"><span>To</span><input type="date" id="hist-to" class="input"></label>
+<button type="button" class="btn btn-outline btn-sm" id="hist-clear">Clear</button>
+<select id="hist-sort" class="input hist-sort" aria-label="Sort orders">
+<option value="new" selected>Newest First</option>
+<option value="old">Oldest First</option>
+<option value="high">Highest Price</option>
+<option value="low">Lowest Price</option>
+</select>
+</div>
+<div class="hist-count" id="hist-count"></div>
+</section>
+
+<div id="hist-list" class="hist-list"></div>
 <script>
-document.addEventListener('click', function(e){
-  var b = e.target.closest ? e.target.closest('.copy-num') : null;
-  if (!b) return;
-  var text = b.getAttribute('data-copy') || '';
-  function done(ok){ b.textContent = ok ? 'Copied' : 'Copy failed'; setTimeout(function(){ b.textContent = 'Copy'; }, 1500); }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
-  } else {
-    var t = document.createElement('textarea'); t.value = text; document.body.appendChild(t); t.select();
-    var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
-    t.remove(); done(ok);
+(function(){
+  var boot = ${boot};
+  var orders = Array.isArray(boot.orders) ? boot.orders : [];
+  var $ = function(id){ return document.getElementById(id); };
+  var state = { q: '', status: 'all', from: '', to: '', sort: 'new' };
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
+  function money(n){ return '₹' + Number(n || 0).toFixed(2).replace(/\.00$/, '.00'); }
+  function digits(s){ return String(s || '').replace(/\D/g, ''); }
+  function logoHTML(o){
+    if (o.logo) return '<span class="hist-logo svc-logo"><img src="' + esc(o.logo) + '" alt="" width="40" height="40" loading="lazy" decoding="async" onerror="this.remove()"><span class="svc-logo-fb" style="background:' + esc(o.color) + '">' + esc(o.icon || String(o.serviceName || '?').charAt(0).toUpperCase()) + '</span></span>';
+    return '<span class="hist-logo hist-logo-letter' + (o.dark ? ' dark' : '') + '" style="background:' + esc(o.color || '#6366f1') + '">' + esc(o.icon || String(o.serviceName || '?').charAt(0).toUpperCase()) + '</span>';
   }
-});
-</script>`));
+  function statNum(){
+    var done = 0, cancel = 0, spent = 0;
+    orders.forEach(function(o){
+      if (o.status === 'done') done++;
+      if (o.status === 'cancelled' || o.status === 'expired') cancel++;
+      if (!o.refunded) spent += Number(o.price) || 0;
+    });
+    $('stat-total').textContent = orders.length;
+    $('stat-done').textContent = done;
+    $('stat-cancel').textContent = cancel;
+    $('stat-spent').textContent = '₹' + spent.toFixed(2);
+  }
+  function filtered(){
+    var q = state.q.trim().toLowerCase();
+    var qd = digits(q);
+    var fromMs = state.from ? new Date(state.from + 'T00:00:00').getTime() : null;
+    var toMs = state.to ? new Date(state.to + 'T23:59:59.999').getTime() : null;
+    var list = orders.filter(function(o){
+      if (state.status !== 'all' && o.status !== state.status) return false;
+      if (fromMs != null && !isNaN(fromMs) && o.createdAt < fromMs) return false;
+      if (toMs != null && !isNaN(toMs) && o.createdAt > toMs) return false;
+      if (q) {
+        var hay = (o.serviceName + ' ' + o.service + ' ' + o.phone + ' ' + o.code).toLowerCase();
+        var numHit = qd && digits(o.phone).indexOf(qd) !== -1;
+        if (hay.indexOf(q) === -1 && !numHit) return false;
+      }
+      return true;
+    });
+    list.sort(function(a, b){
+      if (state.sort === 'old') return a.createdAt - b.createdAt;
+      if (state.sort === 'high') return b.price - a.price || b.createdAt - a.createdAt;
+      if (state.sort === 'low') return a.price - b.price || b.createdAt - a.createdAt;
+      return b.createdAt - a.createdAt;
+    });
+    return list;
+  }
+  function cardHTML(o){
+    var full = (o.dial || '') + (o.number || '');
+    var copyVal = digits(full) || full;
+    return '<article class="hist-card" data-status="' + esc(o.status) + '">' +
+      '<div class="hist-card-top">' +
+        '<div class="hist-app">' + logoHTML(o) + '<div class="hist-app-text"><b>' + esc(o.serviceName) + '</b><a class="hist-code" href="' + esc(o.orderUrl) + '">#' + esc(o.id) + '</a></div></div>' +
+        '<span class="order-badge hist-badge st-' + esc(o.status) + '">' + esc(o.statusLabel) + '</span>' +
+      '</div>' +
+      '<div class="hist-card-mid"><span class="hist-country">' + esc(o.countryFlag || '🌐') + ' ' + esc(o.countryName) + '</span><span class="hist-date">' + esc(o.dateText) + '</span></div>' +
+      '<div class="hist-card-bottom">' +
+        '<span class="hist-num">' + (o.dial ? '<span class="hist-cc">' + esc(o.dial) + '</span> ' : '') + esc(o.number || o.phone) + '</span>' +
+        '<button type="button" class="btn btn-outline btn-sm hist-copy" data-copy="' + esc(copyVal) + '" aria-label="Copy number">Copy</button>' +
+        '<span class="hist-price">' + money(o.price) + '</span>' +
+      '</div>' +
+      (o.code ? '<div class="hist-otp-line"><span>OTP</span><b>' + esc(o.code) + '</b></div>' : '') +
+    '</article>';
+  }
+  function render(){
+    var list = filtered();
+    var wrap = $('hist-list');
+    if (!orders.length) {
+      wrap.innerHTML = '<section class="card hist-empty"><div class="hist-empty-icon">📭</div><h2>No orders yet</h2><p class="muted">Buy a number from the Services page. Your orders will show here.</p><a class="btn btn-primary btn-block" href="/">Back to Services</a></section>';
+      $('hist-filters').hidden = true;
+      return;
+    }
+    $('hist-filters').hidden = false;
+    $('hist-count').textContent = list.length + (list.length === 1 ? ' order' : ' orders');
+    wrap.innerHTML = list.length
+      ? list.map(cardHTML).join('')
+      : '<section class="card hist-empty"><h2>No orders match</h2><p class="muted">Try another search, status or date.</p><button type="button" class="btn btn-outline btn-block" id="hist-empty-clear">Clear filters</button></section>';
+  }
+  $('hist-q').addEventListener('input', function(){ state.q = this.value; render(); });
+  $('hist-from').addEventListener('change', function(){ state.from = this.value; render(); });
+  $('hist-to').addEventListener('change', function(){ state.to = this.value; render(); });
+  $('hist-sort').addEventListener('change', function(){ state.sort = this.value; render(); });
+  $('hist-chips').addEventListener('click', function(e){
+    var b = e.target.closest ? e.target.closest('.hist-chip') : null;
+    if (!b) return;
+    state.status = b.getAttribute('data-status') || 'all';
+    var all = $('hist-chips').querySelectorAll('.hist-chip');
+    for (var i = 0; i < all.length; i++) all[i].classList.toggle('is-active', all[i] === b);
+    render();
+  });
+  function clearFilters(){
+    state = { q: '', status: 'all', from: '', to: '', sort: 'new' };
+    $('hist-q').value = ''; $('hist-from').value = ''; $('hist-to').value = ''; $('hist-sort').value = 'new';
+    var all = $('hist-chips').querySelectorAll('.hist-chip');
+    for (var i = 0; i < all.length; i++) all[i].classList.toggle('is-active', all[i].getAttribute('data-status') === 'all');
+    render();
+  }
+  $('hist-clear').addEventListener('click', clearFilters);
+  $('hist-refresh').addEventListener('click', function(){ window.location.reload(); });
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (t.closest('#hist-empty-clear')) { clearFilters(); return; }
+    var b = t.closest('.hist-copy');
+    if (!b) return;
+    var text = b.getAttribute('data-copy') || '';
+    function done(ok){ b.textContent = ok ? 'Copied' : 'Failed'; setTimeout(function(){ b.textContent = 'Copy'; }, 1500); }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+    } else {
+      var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+      var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
+      ta.remove(); done(ok);
+    }
+  });
+  statNum();
+  render();
+})();
+</script>`, { navActive: 'orders' }));
 });
 
 // ---------- Wallet ----------

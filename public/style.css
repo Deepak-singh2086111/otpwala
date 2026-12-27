@@ -697,3 +697,85 @@ body.find-open{overflow:hidden}
   .find-status{min-width:0;flex-basis:100%}
   .find-cancel{width:100%;text-align:center}
 }
+
+/* ---------- Order History page ---------- */
+.nav-link.is-active{color:#fff;background:#1e1b4b}
+.hist-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 2px 14px}
+.hist-title{display:flex;align-items:center;gap:10px;min-width:0}
+.hist-title h1{margin:0;font-size:22px;font-weight:800;line-height:1.2}
+.hist-sub{margin:2px 0 0;font-size:12.5px}
+.hist-title-icon{width:40px;height:40px;border-radius:12px;background:var(--grad);color:#fff;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:0 4px 12px rgba(124,58,237,.35)}
+.hist-actions{display:flex;gap:8px;flex-wrap:wrap}
+.hist-actions .btn{margin-top:0;min-height:38px;padding:8px 12px;font-size:13px}
+.hist-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.hist-stat{position:relative;background:var(--card);border:1px solid var(--border);border-radius:16px;padding:14px 12px 12px;display:flex;flex-direction:column;gap:3px;box-shadow:0 1px 3px rgba(0,0,0,.3);min-width:0}
+.hist-stat-icon{width:30px;height:30px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:6px;flex-shrink:0}
+.hist-stat-icon.blue{background:rgba(99,102,241,.18);color:#a5b4fc}
+.hist-stat-icon.green{background:rgba(16,185,129,.16);color:#6ee7b7}
+.hist-stat-icon.red{background:rgba(239,68,68,.16);color:#fca5a5}
+.hist-stat-icon.orange{background:rgba(249,115,22,.16);color:#fdba74}
+.hist-stat-num{font-size:24px;font-weight:800;line-height:1.15;color:var(--text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.hist-stat-label{font-size:12px;font-weight:600;color:var(--muted)}
+.hist-filters{padding:14px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
+.hist-search-wrap{position:relative;display:flex;align-items:center}
+.hist-search-wrap svg{position:absolute;left:12px;color:var(--muted);pointer-events:none}
+.hist-search{padding-left:36px !important;width:100%;font-size:14px;min-height:42px}
+.hist-chips{display:flex;gap:6px;flex-wrap:wrap}
+.hist-chip{background:var(--field);border:1px solid var(--border);color:var(--muted);font-size:12.5px;font-weight:700;padding:7px 12px;border-radius:999px;cursor:pointer;font-family:inherit}
+.hist-chip:hover{color:var(--text);border-color:var(--field-border)}
+.hist-chip.is-active{background:#1e1b4b;border-color:#6366f1;color:#c7d2fe}
+.hist-dates{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
+.hist-date{display:flex;flex-direction:column;gap:3px;font-size:11.5px;font-weight:700;color:var(--muted);flex:1;min-width:120px}
+.hist-date .input{min-height:38px;padding:7px 9px;font-size:13px;width:100%;min-width:0}
+.hist-sort{min-height:38px;padding:7px 9px;font-size:13px;flex:1;min-width:130px}
+.hist-dates .btn{margin-top:0;min-height:38px;padding:7px 12px;font-size:13px;flex:0 0 auto}
+.hist-count{font-size:12.5px;font-weight:700;color:var(--muted)}
+.hist-list{display:flex;flex-direction:column;gap:10px;margin-bottom:16px}
+.hist-card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:12px 13px;box-shadow:0 1px 3px rgba(0,0,0,.3);display:flex;flex-direction:column;gap:8px;min-width:0}
+.hist-card-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.hist-app{display:flex;align-items:center;gap:9px;min-width:0}
+.hist-logo{width:38px;height:38px;border-radius:11px;flex-shrink:0}
+.hist-logo.svc-logo{display:inline-flex;align-items:center;justify-content:center;overflow:hidden;background:#1a2440}
+.hist-logo.svc-logo img{width:38px;height:38px;object-fit:cover;display:block}
+.hist-logo .svc-logo-fb{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;color:#fff}
+.hist-logo-letter{display:inline-flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;color:#fff}
+.hist-logo-letter.dark{color:#0b1020}
+.hist-app-text{display:flex;flex-direction:column;min-width:0;line-height:1.25}
+.hist-app-text b{font-size:14.5px;font-weight:800;overflow-wrap:anywhere}
+.hist-code{font-size:11.5px;font-weight:700;color:var(--muted);text-decoration:none}
+.hist-code:hover{color:#c7d2fe}
+.hist-badge{font-size:11px;padding:3px 8px}
+.order-badge.st-expired{background:#1a2440;color:#cbd5e1;border-color:var(--border)}
+.hist-badge.st-cancelled{background:rgba(239,68,68,.14);color:#fca5a5;border-color:rgba(239,68,68,.38)}
+.hist-card-mid{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted);flex-wrap:wrap}
+.hist-country{font-weight:700;color:#cbd5e1}
+.hist-date{font-size:12px}
+.hist-card-bottom{display:flex;align-items:center;gap:8px;border-top:1px solid var(--border);padding-top:8px;flex-wrap:wrap}
+.hist-num{font-size:14.5px;font-weight:800;flex:1;min-width:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.hist-cc{color:var(--muted)}
+.hist-copy{margin-top:0;min-height:32px;padding:5px 10px;font-size:12px;flex-shrink:0}
+.hist-price{font-size:15px;font-weight:800;color:var(--primary);white-space:nowrap;margin-left:auto}
+.hist-otp-line{font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center}
+.hist-otp-line b{color:#6ee7b7;font-size:13.5px;letter-spacing:.04em}
+.hist-empty{text-align:center;padding:28px 16px}
+.hist-empty h2{margin:0 0 6px;font-size:19px}
+.hist-empty p{margin:0 0 14px;font-size:13.5px}
+.hist-empty .btn{margin-top:0}
+.hist-empty-icon{font-size:34px;line-height:1;margin-bottom:8px}
+@media (min-width:560px){
+  .hist-title h1{font-size:26px}
+  .hist-stats{grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+  .hist-card{padding:14px 16px}
+  .hist-card-top{gap:12px}
+  .hist-logo,.hist-logo.svc-logo img{width:42px;height:42px}
+  .hist-app-text b{font-size:15.5px}
+  .hist-num{font-size:16px}
+  .hist-card-mid{font-size:13px}
+}
+@media (min-width:900px){
+  .hist-head{align-items:center}
+  .hist-filters{padding:16px}
+  .hist-dates{flex-wrap:nowrap}
+  .hist-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .hist-empty{grid-column:1/-1}
+}
