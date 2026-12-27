@@ -851,7 +851,9 @@ body.has-bnav .wa-float{bottom:78px}
 .country-head .country-sort{flex:0 0 auto;flex-wrap:nowrap;gap:6px}
 .country-head .sort-select{flex:0 0 auto;width:auto;min-width:74px;min-height:36px;padding:7px 26px 7px 10px;font-size:12.5px}
 .country-row{grid-template-columns:28px minmax(0,1fr) auto;grid-template-areas:"flag name price" "flag name buy";gap:6px 10px;padding:11px 6px;cursor:pointer;align-items:center}
-.country-row.selected{background:#171a3d;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(139,92,246,.35)}
+.country-row.selected{background:#171a3d;border-radius:12px;box-shadow:inset 0 0 0 1.5px rgba(139,92,246,.75);scroll-margin-top:90px}
+.country-subline{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.country-selected-tag{font-size:10.5px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#c4b5fd;background:rgba(139,92,246,.2);border:1px solid rgba(139,92,246,.55);border-radius:999px;padding:1px 7px}
 .country-name{grid-area:name;display:flex;flex-direction:column;gap:2px;font-weight:700;font-size:15px}
 .country-name-text{overflow-wrap:anywhere}
 .country-avail{grid-area:auto;font-size:12px;font-weight:600;color:var(--muted);line-height:1.3}
@@ -859,7 +861,7 @@ body.has-bnav .wa-float{bottom:78px}
 .country-row .buy-btn{grid-area:buy;justify-self:end;margin-top:0;min-height:30px;padding:5px 12px;font-size:12px;min-width:0}
 .country-search-below{margin-top:12px}
 .country-search-below .search-input{min-height:44px;font-size:15px}
-.pools-wrap{margin-top:16px;border-top:1px solid var(--border);padding-top:14px}
+.pools-inline{margin:2px 0 12px;background:rgba(124,92,240,.08);border:1px solid rgba(139,92,246,.45);border-radius:14px;padding:11px 10px}
 .pools-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 .pools-head h3{margin:0;font-size:15px;font-weight:800}
 .pools-head .muted{font-size:12.5px}
@@ -870,7 +872,7 @@ body.has-bnav .wa-float{bottom:78px}
 .pool-name{font-size:14px;font-weight:800;color:#e9edf8;overflow-wrap:anywhere;letter-spacing:.01em}
 .pool-avail{font-size:12px;font-weight:600;color:var(--muted)}
 .pool-price{flex-shrink:0;background:rgba(139,92,246,.18);border:1px solid rgba(139,92,246,.5);color:#c4b5fd;border-radius:999px;padding:5px 11px;font-size:13.5px;font-weight:800;white-space:nowrap}
-.pools-note{font-size:12.5px;margin:8px 0 0}
+.pools-note,.pools-empty{font-size:12.5px;margin:8px 0 0}
 .pools-loading{font-size:13px;margin:0}
 @media (max-width:400px){
   .country-head h2{font-size:16px}

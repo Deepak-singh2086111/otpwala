@@ -502,15 +502,24 @@ const POOL_TTL = 60 * 1000;
 async function getPoolList(service, country) {
   const key = String(service) + '|' + String(country);
   const hit = poolCache.get(key);
-  if (hit && Date.now() - hit.at < POOL_TTL) return hit.data;
-  let data;
-  try {
-    data = await sasta.getProviders(String(service), String(country));
-  } catch (e) {
-    return null;
+  if (hit && Date.now() - hit.at < (hit.ttl || POOL_TTL)) return hit.data;
+  let pools = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let data = null;
+    try {
+      data = await sasta.getProviders(String(service), String(country));
+    } catch (e) { data = null; }
+    pools = buildPoolList(data, String(service), String(country));
+    // SastaSMS sometimes answers every pool with qty 999 ("not known"). Ask once more.
+    const allUnknown = pools && pools.length && pools.every(p => p.qty === null);
+    if (!pools || !allUnknown || attempt === 1) break;
+    await new Promise(r => setTimeout(r, 700));
   }
-  const dataOut = { pools: buildPoolList(data, String(service), String(country)) };
-  if (dataOut.pools) poolCache.set(key, { at: Date.now(), data: dataOut });
+  const dataOut = { pools };
+  if (dataOut.pools) {
+    const hasQty = dataOut.pools.some(p => p.qty !== null);
+    poolCache.set(key, { at: Date.now(), data: dataOut, ttl: hasQty ? POOL_TTL : 5000 });
+  }
   return dataOut;
 }
 
@@ -852,11 +861,6 @@ app.get('/', needLogin, async (req, res) => {
 <div class="search-wrap"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
 <input id="country-search" class="input search-input" type="search" placeholder="Search by country..." autocomplete="off"></div>
 </div>
-<div class="pools-wrap" id="pools-wrap" hidden>
-<div class="pools-head"><h3>Number pools</h3><span class="muted" id="pools-for"></span></div>
-<div class="pools-list" id="pools-list"></div>
-<p class="muted pools-note" id="pools-note" hidden></p>
-</div>
 </section>
 
 <script>
@@ -866,6 +870,7 @@ app.get('/', needLogin, async (req, res) => {
   var services = Array.isArray(boot.services) ? boot.services : [];
   var active = null, showAll = false, showAllCountries = false, countries = [], buyingCode = null;
   var selectedCountry = '', poolSeq = 0, loadingCountries = false;
+  var poolsState = { key: '', loading: false, pools: [], notice: '' };
   var sortBy = 'qty', sortDir = 'desc';
   function setText(id, txt){ var el = $(id); if (el) el.textContent = txt; }
   var wantCountry = boot.wantCountry || '';
@@ -935,6 +940,27 @@ app.get('/', needLogin, async (req, res) => {
     }
     return sorted;
   }
+  // Number pools shown right under the selected country row.
+  function poolsHtml(c){
+    if (String(c.country) !== String(selectedCountry)) return '';
+    var key = String(active) + '|' + String(selectedCountry);
+    var ready = poolsState.key === key && !poolsState.loading;
+    var body;
+    if (!ready) {
+      body = '<p class="muted pools-loading">Loading pools...</p>';
+    } else if (poolsState.pools.length) {
+      body = poolsState.pools.map(function(p){
+        var qty = (p.qty === null || p.qty === undefined) ? null : p.qty;
+        // One pool means it is the whole country: use the country quantity if the pool quantity is unknown.
+        if (qty === null && poolsState.pools.length === 1) qty = countryAvail(c);
+        var avLine = qty === null ? '' : '<span class="pool-avail">' + esc(fmtAvail(qty)) + '</span>';
+        return '<button type="button" class="pool-row" data-operator="' + esc(p.operator || '') + '" data-country="' + esc(c.country) + '"><span class="pool-main"><span class="pool-name">' + esc(p.name) + '</span>' + avLine + '</span><span class="pool-price">₹' + Number(p.price).toFixed(2) + '</span></button>';
+      }).join('');
+    } else {
+      body = '<p class="muted pools-empty">' + esc(poolsState.notice || 'No pool breakdown is available for this app right now.') + '</p>';
+    }
+    return '<div class="pools-inline" id="pools-inline"><div class="pools-head"><h3>Number pools</h3><span class="muted">' + esc((c.flag ? c.flag + ' ' : '') + c.name) + ' • tap a pool to buy</span></div><div class="pools-list">' + body + '</div></div>';
+  }
   function renderCountries(){
     var q = $('search').value.trim().toLowerCase();
     var cq = $('country-search').value.trim().toLowerCase();
@@ -952,7 +978,8 @@ app.get('/', needLogin, async (req, res) => {
           var av = countryAvail(c);
           var avLine = av === null ? '' : '<span class="country-avail">' + esc(fmtAvail(av)) + '</span>';
           var sel = String(c.country) === String(selectedCountry);
-          return '<div class="country-row' + (sel ? ' selected' : '') + '" data-country="' + esc(c.country) + '"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name"><span class="country-name-text">' + esc(c.name) + '</span>' + avLine + '</span><span class="country-price-chip">₹' + Number(c.price).toFixed(2) + '</span><button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>';
+          var selTag = sel ? '<span class="country-selected-tag">Selected</span>' : '';
+          return '<div class="country-row' + (sel ? ' selected' : '') + '" data-country="' + esc(c.country) + '"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name"><span class="country-name-text">' + esc(c.name) + '</span><span class="country-subline">' + selTag + avLine + '</span></span><span class="country-price-chip">₹' + Number(c.price).toFixed(2) + '</span><button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>' + poolsHtml(c);
         }).join('')
       : (searching ? '<p class="empty">No country matches your search.</p>'
         : (loadingCountries ? '<p class="empty">Loading country prices...</p>'
@@ -966,14 +993,10 @@ app.get('/', needLogin, async (req, res) => {
   }
   // ----- Number pools for the selected country (real SastaSMS getProviders data) -----
   function loadPools(service, country){
-    var wrap = $('pools-wrap'), list = $('pools-list'), note = $('pools-note');
-    if (!wrap || !list || !note) return;
-    if (!service || !country) { wrap.hidden = true; return; }
-    var c = countryByCode(country);
-    $('pools-for').textContent = c ? ((c.flag ? c.flag + ' ' : '') + c.name) : '';
-    wrap.hidden = false;
-    list.innerHTML = '<p class="muted pools-loading">Loading pools...</p>';
-    note.hidden = true;
+    if (!service || !country) return;
+    var key = String(service) + '|' + String(country);
+    poolsState = { key: key, loading: true, pools: [], notice: '' };
+    renderCountries();
     var seq = ++poolSeq;
     fetch('/api/pools?service=' + encodeURIComponent(service) + '&country=' + encodeURIComponent(country), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
       .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
@@ -981,18 +1004,15 @@ app.get('/', needLogin, async (req, res) => {
         if (seq !== poolSeq || active !== service || String(selectedCountry) !== String(country)) return;
         var d = x.d || {};
         var pools = Array.isArray(d.pools) ? d.pools : [];
-        if (!x.ok) { list.innerHTML = ''; note.hidden = false; note.textContent = 'Pool list is not available right now.'; return; }
-        list.innerHTML = pools.length ? pools.map(function(p){
-          var avLine = (p.qty === null || p.qty === undefined) ? '' : '<span class="pool-avail">' + esc(fmtAvail(p.qty)) + '</span>';
-          return '<button type="button" class="pool-row" data-operator="' + esc(p.operator) + '" data-country="' + esc(country) + '"><span class="pool-main"><span class="pool-name">' + esc(p.name) + '</span>' + avLine + '</span><span class="pool-price">₹' + Number(p.price).toFixed(2) + '</span></button>';
-        }).join('') : '';
-        if (d.notice) { note.hidden = false; note.textContent = d.notice; } else { note.hidden = true; note.textContent = ''; }
+        poolsState = x.ok
+          ? { key: key, loading: false, pools: pools, notice: d.notice || '' }
+          : { key: key, loading: false, pools: [], notice: 'Pool list is not available right now.' };
+        renderCountries();
       })
       .catch(function(){
-        if (seq !== poolSeq) return;
-        list.innerHTML = '';
-        note.hidden = false;
-        note.textContent = 'Pool list is not available right now.';
+        if (seq !== poolSeq || active !== service || String(selectedCountry) !== String(country)) return;
+        poolsState = { key: key, loading: false, pools: [], notice: 'Pool list is not available right now.' };
+        renderCountries();
       });
   }
   function highlightPick(){
@@ -1027,7 +1047,6 @@ app.get('/', needLogin, async (req, res) => {
     renderCountries();
     highlightPick();
     if (selectedCountry) loadPools(active, selectedCountry);
-    else { var pw2 = $('pools-wrap'); if (pw2) pw2.hidden = true; }
   }
   function cachedCountries(code){
     if (mem[code]) return mem[code];
@@ -1046,8 +1065,7 @@ app.get('/', needLogin, async (req, res) => {
     showAllCountries = false;
     selectedCountry = '';
     poolSeq++;
-    var pw = $('pools-wrap'), pl = $('pools-list');
-    if (pl) pl.innerHTML = ''; if (pw) pw.hidden = true;
+    poolsState = { key: '', loading: false, pools: [], notice: '' };
     $('country-search').value = '';
     var svc = services.filter(function(s){ return s.code === code; })[0];
     setText('country-sub', svc ? 'for ' + svc.name : '');
@@ -1255,10 +1273,10 @@ app.get('/', needLogin, async (req, res) => {
       var cc = String(poolRow.getAttribute('data-country') || '');
       var pc = countryByCode(cc);
       var op = poolRow.getAttribute('data-operator') || '';
-      if (pc && op && !buyingCode) {
+      if (pc && !buyingCode) {
         var priceEl = poolRow.querySelector('.pool-price');
         var pPrice = priceEl ? Number(String(priceEl.textContent).replace(/[^0-9.]/g, '')) : null;
-        startFind(active, cc, { operator: op, price: isFinite(pPrice) ? pPrice : null });
+        startFind(active, cc, { operator: op || null, price: isFinite(pPrice) ? pPrice : null });
       }
       return;
     }
@@ -1266,7 +1284,13 @@ app.get('/', needLogin, async (req, res) => {
     if (cRow) {
       var ccode = String(cRow.getAttribute('data-country') || '');
       if (ccode && ccode !== String(selectedCountry)) {
-        selectedCountry = ccode; renderCountries(); loadPools(active, selectedCountry);
+        selectedCountry = ccode;
+        poolsState = { key: '', loading: false, pools: [], notice: '' };
+        renderCountries(); loadPools(active, selectedCountry);
+        var selRow = document.querySelector('.country-row.selected');
+        if (selRow && selRow.scrollIntoView) selRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } else if (ccode && !poolsState.loading && poolsState.key && !poolsState.pools.length) {
+        loadPools(active, selectedCountry);
       }
     }
   });
@@ -1346,9 +1370,12 @@ app.get('/api/pools', needLogin, async (req, res) => {
   if (!sastaReady()) return res.json({ pools: [], notice: 'Pool list will show when the number service is connected.' });
   const data = await getPoolList(service, country);
   if (!data || !data.pools) return res.json({ pools: [], notice: 'Pool list is not available right now.' });
-  // A pool can be bought only when SastaSMS gives an operator id to pin that tier.
-  const pools = data.pools.filter(p => p.operator).map(p => ({ name: p.name, operator: p.operator, price: p.price, qty: p.qty }));
-  const note = pools.length ? '' : 'No pool breakdown is available for this app. Use the Buy button on the country row.';
+  // Pools with an operator id can pin that exact tier. If none have an id but there is one
+  // default pool, show it too (buying it uses the normal country buy).
+  const all = data.pools || [];
+  const withOp = all.filter(p => p.operator);
+  const pools = (withOp.length ? withOp : all.slice(0, 1)).map(p => ({ name: p.name, operator: p.operator || '', price: p.price, qty: p.qty }));
+  const note = pools.length ? '' : 'No pool breakdown is available for this app.';
   res.json({ pools, notice: note });
 });
 
