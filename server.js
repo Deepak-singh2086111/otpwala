@@ -138,8 +138,6 @@ app.use((req, res, next) => {
 // Too many failed tries from one address: wait 15 minutes. A good login is not counted.
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true });
 
-const BOLT_SVG = `<svg width="18" height="18" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="19,2 10,14 17,14 13,30 24,16 16,16" fill="#ffffff"/><circle cx="23" cy="6" r="4" fill="#fbbf24"/></svg>`;
-
 // Floating customer care button: opens WhatsApp chat on every page
 const WA_FLOAT = `<a class="wa-float" href="https://wa.me/6285710786092" target="_blank" rel="noopener" aria-label="Customer care on WhatsApp" title="Customer care on WhatsApp"><svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2 22l5.25-1.38c1.45.79 3.08 1.21 4.79 1.21 5.46 0 9.91-4.45 9.91-9.91C21.95 6.45 17.5 2 12.04 2zm5.8 14.03c-.24.68-1.4 1.3-1.93 1.35-.53.05-1.02.24-3.43-.71-2.9-1.14-4.75-4.12-4.9-4.31-.14-.19-1.17-1.56-1.17-2.97 0-1.41.74-2.11 1-2.4.26-.29.57-.36.76-.36.19 0 .38 0 .55.01.18.01.41-.07.64.49.24.56.81 1.97.88 2.12.07.14.12.31.02.5-.1.19-.14.31-.29.48-.14.17-.3.38-.43.51-.14.14-.29.29-.12.57.17.28.75 1.24 1.61 2 1.1.98 2.03 1.28 2.32 1.42.29.14.46.12.63-.07.17-.19.73-.85.93-1.14.19-.29.38-.24.64-.14.26.1 1.66.78 1.94.92.29.14.48.21.55.33.07.12.07.68-.17 1.36z"/></svg><span class="wa-float-text">Help</span></a>`;
 
@@ -160,6 +158,8 @@ const page = (req, title, body, opts = {}) => {
   const head = `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title}</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/logo-icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -171,7 +171,7 @@ const page = (req, title, body, opts = {}) => {
 </head><body class="auth-body">
 <div class="auth-shell">
 <div class="auth-wrap">
-<a href="/" class="auth-logo"><span class="auth-logo-icon">${BOLT_SVG}</span><span class="auth-logo-text">SastaNumber</span></a>
+<a href="/" class="auth-logo" aria-label="SastaNumber home"><img class="auth-logo-img" src="/logo.svg" alt="SastaNumber" width="192" height="80"></a>
 ${body}
 </div>
 ${SITE_FOOTER}
@@ -209,7 +209,7 @@ ${WA_FLOAT}
 </head><body>
 <header class="admin-bar">
 <div class="admin-bar-in">
-<a class="admin-brand" href="${esc(process.env.ADMIN_PATH)}"><span class="brand-icon">${BOLT_SVG}</span><span>SastaNumber Admin</span></a>
+<a class="admin-brand" href="${esc(process.env.ADMIN_PATH)}" aria-label="SastaNumber Admin"><img class="admin-logo" src="/logo.svg" alt="SastaNumber Admin" width="144" height="60"></a>
 <nav class="admin-nav" aria-label="Admin menu">
 <a class="admin-nav-link${adminActive === 'payments' ? ' is-active' : ''}" href="${esc(process.env.ADMIN_PATH)}">Pending payments</a>
 <a class="admin-nav-link${adminActive === 'customers' ? ' is-active' : ''}" href="/admin/customers">Customers</a>
@@ -228,7 +228,7 @@ ${WA_FLOAT}
 <html lang="en"><head>${head}
 </head><body${bottomNav ? ' class="has-bnav"' : ''}>
 <header class="topbar"><div class="nav">
-<a class="brand" href="/"><span class="brand-icon">${BOLT_SVG}</span><span class="brand-name">SastaNumber</span></a>
+<a class="brand" href="/" aria-label="SastaNumber home"><img class="brand-logo" src="/logo.svg" alt="SastaNumber" width="120" height="50"></a>
 <nav class="nav-actions">${actions}</nav>
 </div></header>
 <main class="wrap">${body}</main>

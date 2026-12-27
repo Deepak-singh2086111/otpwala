@@ -45,13 +45,8 @@ body{
   max-width:960px;margin:0 auto;padding:10px 16px;
   display:flex;align-items:center;justify-content:space-between;gap:12px;
 }
-.brand{display:flex;align-items:center;gap:8px;text-decoration:none;color:var(--text);font-weight:800;font-size:18px;letter-spacing:-.02em;white-space:nowrap}
-.brand-icon{
-  width:34px;height:34px;border-radius:10px;background:var(--grad);
-  display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;
-  box-shadow:0 4px 12px rgba(124,58,237,.35);
-}
-.brand-icon svg{display:block}
+.brand{display:inline-flex;align-items:center;text-decoration:none;flex-shrink:0;line-height:0;white-space:nowrap}
+.brand-logo{display:block;height:40px;width:auto;max-width:none}
 .nav-actions{display:flex;align-items:center;gap:4px;flex-wrap:nowrap}
 .nav-link{
   text-decoration:none;color:var(--muted);font-size:14px;font-weight:500;
@@ -172,7 +167,8 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
   .nav-actions{flex-wrap:wrap;justify-content:flex-end;margin-left:auto}
 }
 @media (max-width:380px){
-  .brand{font-size:16px}
+  .brand-logo{height:36px}
+  .auth-logo-img{height:62px}
   .nav-link{padding:8px 7px;font-size:13.5px}
   .nav{padding:10px 12px}
 }
@@ -185,13 +181,8 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
     radial-gradient(700px 340px at 90% -60px, rgba(99,102,241,.18), transparent 70%), var(--bg);
 }
 .auth-wrap{width:100%;max-width:420px}
-.auth-logo{display:flex;align-items:center;justify-content:center;gap:8px;margin:0 0 22px;text-decoration:none}
-.auth-logo-icon{
-  width:42px;height:42px;border-radius:12px;background:var(--grad);
-  display:inline-flex;align-items:center;justify-content:center;
-  box-shadow:0 6px 18px rgba(124,58,237,.35);
-}
-.auth-logo-text{font-size:22px;font-weight:800;letter-spacing:-.02em;color:var(--text)}
+.auth-logo{display:flex;align-items:center;justify-content:center;margin:0 0 22px;text-decoration:none;line-height:0}
+.auth-logo-img{display:block;height:72px;width:auto;max-width:100%}
 .auth-wrap .auth-card{
   max-width:none;margin:0;padding:26px 22px;border-radius:22px;
   box-shadow:0 1px 4px rgba(0,0,0,.3), 0 12px 34px rgba(0,0,0,.4);
@@ -362,10 +353,9 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
   display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
 }
 .admin-brand{
-  display:flex;align-items:center;gap:8px;text-decoration:none;color:var(--text);
-  font-weight:800;font-size:16px;letter-spacing:-.02em;white-space:nowrap;
+  display:inline-flex;align-items:center;text-decoration:none;line-height:0;white-space:nowrap;
 }
-.admin-brand .brand-icon{width:30px;height:30px;border-radius:9px}
+.admin-logo{display:block;height:34px;width:auto;max-width:none}
 .admin-nav{display:flex;align-items:center;gap:2px;flex-wrap:wrap}
 .admin-nav-link{
   text-decoration:none;color:var(--muted);font-size:13.5px;font-weight:600;
@@ -406,7 +396,7 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
 @media (max-width:380px){
   .admin-bar-in{padding:10px 12px}
   .admin-nav-link{padding:7px 8px;font-size:13px}
-  .admin-brand{font-size:15px}
+  .admin-logo{height:30px}
 }
 
 /* ---------- Order card: app icon and name ---------- */
@@ -495,18 +485,14 @@ input:focus{border-color:var(--primary);box-shadow:0 0 0 4px rgba(139,92,246,.20
 @media (max-width:560px){
   .nav{flex-wrap:nowrap;row-gap:0;gap:6px;padding:8px 10px}
   .nav-actions{flex-wrap:nowrap;margin-left:auto;gap:0;min-width:0;flex-shrink:1}
-  .brand{font-size:16px;gap:6px}
-  .brand-icon{width:30px;height:30px;border-radius:9px}
-  .brand-icon svg{width:18px;height:18px}
+  .brand-logo{height:36px}
   .wallet-chip{max-width:104px;padding:5px 8px;font-size:12px;margin-right:0}
   .admin-chip{padding:5px 8px;font-size:12px;margin-right:0}
   .nav-link{padding:6px 6px;font-size:13px}
 }
 @media (max-width:390px){
   .nav{padding:8px 8px;gap:4px}
-  .brand{font-size:14.5px}
-  .brand-icon{width:27px;height:27px;border-radius:8px}
-  .brand-icon svg{width:16px;height:16px}
+  .brand-logo{height:32px}
   .wallet-chip{max-width:88px;padding:5px 7px;font-size:11px}
   .admin-chip{padding:5px 7px;font-size:11px}
   .nav-link{padding:5px 5px;font-size:12px}
