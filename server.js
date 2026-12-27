@@ -135,8 +135,8 @@ app.use((req, res, next) => {
   next();
 });
 
-// Too many tries from one address: wait 15 minutes
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10 });
+// Too many failed tries from one address: wait 15 minutes. A good login is not counted.
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 10, skipSuccessfulRequests: true });
 
 const BOLT_SVG = `<svg width="18" height="18" viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg"><polygon points="19,2 10,14 17,14 13,30 24,16 16,16" fill="#ffffff"/><circle cx="23" cy="6" r="4" fill="#fbbf24"/></svg>`;
 
