@@ -467,62 +467,6 @@ function buildCountryList(data, service) {
   return out.length ? out : null;
 }
 
-// Real SastaSMS pool tiers for one app and country, from action=getProviders.
-// Response shape: [ { operator, operatorIds, providerId, cost, price, qty, name }, ... ]
-// qty is null when SastaSMS returns 999 ("not known"); 0 means out of stock.
-function buildPoolList(data, service, country) {
-  if (!data || typeof data !== 'object') return null;
-  const rows = Array.isArray(data.countries) ? data.countries : (Array.isArray(data.data) ? data.data : (Array.isArray(data) ? data : null));
-  if (!rows) return null;
-  const out = [];
-  for (const r of rows) {
-    if (!r || typeof r !== 'object') continue;
-    const raw = r.price ?? r.cost;
-    if (raw === undefined || raw === null || raw === '') continue;
-    const cost = Number(raw);
-    if (!Number.isFinite(cost) || cost <= 0) continue;
-    const ops = Array.isArray(r.operator_ids) ? r.operator_ids.map(String).filter(Boolean) : [];
-    const providerId = r.provider_id != null ? String(r.provider_id) : '';
-    const qtyRaw = r.qty ?? r.count ?? r.available;
-    let qty = null;
-    if (qtyRaw !== undefined && qtyRaw !== null && qtyRaw !== '') {
-      const n = Number(qtyRaw);
-      if (Number.isFinite(n) && n >= 0 && n !== 999) qty = n;
-    }
-    const name = ops.length ? ops.map(x => 'P' + x).join(' + ') : (providerId ? 'P' + providerId : 'Pool');
-    out.push({ operator: ops[0] || '', operatorIds: ops, providerId, cost, price: sellPrice(country, cost, service), qty, name });
-  }
-  out.sort((a, b) => a.price - b.price);
-  return out;
-}
-
-// Pool list cache (60 seconds per service+country), so tapping countries is fast.
-const poolCache = new Map();
-const POOL_TTL = 60 * 1000;
-async function getPoolList(service, country) {
-  const key = String(service) + '|' + String(country);
-  const hit = poolCache.get(key);
-  if (hit && Date.now() - hit.at < (hit.ttl || POOL_TTL)) return hit.data;
-  let pools = null;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let data = null;
-    try {
-      data = await sasta.getProviders(String(service), String(country));
-    } catch (e) { data = null; }
-    pools = buildPoolList(data, String(service), String(country));
-    // SastaSMS sometimes answers every pool with qty 999 ("not known"). Ask once more.
-    const allUnknown = pools && pools.length && pools.every(p => p.qty === null);
-    if (!pools || !allUnknown || attempt === 1) break;
-    await new Promise(r => setTimeout(r, 700));
-  }
-  const dataOut = { pools };
-  if (dataOut.pools) {
-    const hasQty = dataOut.pools.some(p => p.qty !== null);
-    poolCache.set(key, { at: Date.now(), data: dataOut, ttl: hasQty ? POOL_TTL : 5000 });
-  }
-  return dataOut;
-}
-
 // Country prices saved in country_prices (used when there is no API key yet)
 function seededCountries(service) {
   if (!service) return [];
@@ -869,8 +813,7 @@ app.get('/', needLogin, async (req, res) => {
   var $ = function(id){ return document.getElementById(id); };
   var services = Array.isArray(boot.services) ? boot.services : [];
   var active = null, showAll = false, showAllCountries = false, countries = [], buyingCode = null;
-  var selectedCountry = '', poolSeq = 0, loadingCountries = false;
-  var poolsState = { key: '', loading: false, pools: [], notice: '' };
+  var selectedCountry = '', loadingCountries = false;
   var sortBy = 'qty', sortDir = 'desc';
   function setText(id, txt){ var el = $(id); if (el) el.textContent = txt; }
   var wantCountry = boot.wantCountry || '';
@@ -940,27 +883,6 @@ app.get('/', needLogin, async (req, res) => {
     }
     return sorted;
   }
-  // Number pools shown right under the selected country row.
-  function poolsHtml(c){
-    if (String(c.country) !== String(selectedCountry)) return '';
-    var key = String(active) + '|' + String(selectedCountry);
-    var ready = poolsState.key === key && !poolsState.loading;
-    var body;
-    if (!ready) {
-      body = '<p class="muted pools-loading">Loading pools...</p>';
-    } else if (poolsState.pools.length) {
-      body = poolsState.pools.map(function(p){
-        var qty = (p.qty === null || p.qty === undefined) ? null : p.qty;
-        // One pool means it is the whole country: use the country quantity if the pool quantity is unknown.
-        if (qty === null && poolsState.pools.length === 1) qty = countryAvail(c);
-        var avLine = qty === null ? '' : '<span class="pool-avail">' + esc(fmtAvail(qty)) + '</span>';
-        return '<button type="button" class="pool-row" data-operator="' + esc(p.operator || '') + '" data-country="' + esc(c.country) + '"><span class="pool-main"><span class="pool-name">' + esc(p.name) + '</span>' + avLine + '</span><span class="pool-price">₹' + Number(p.price).toFixed(2) + '</span></button>';
-      }).join('');
-    } else {
-      body = '<p class="muted pools-empty">' + esc(poolsState.notice || 'No pool breakdown is available for this app right now.') + '</p>';
-    }
-    return '<div class="pools-inline" id="pools-inline"><div class="pools-head"><h3>Number pools</h3><span class="muted">' + esc((c.flag ? c.flag + ' ' : '') + c.name) + ' • tap a pool to buy</span></div><div class="pools-list">' + body + '</div></div>';
-  }
   function renderCountries(){
     var q = $('search').value.trim().toLowerCase();
     var cq = $('country-search').value.trim().toLowerCase();
@@ -979,7 +901,7 @@ app.get('/', needLogin, async (req, res) => {
           var avLine = av === null ? '' : '<span class="country-avail">' + esc(fmtAvail(av)) + '</span>';
           var sel = String(c.country) === String(selectedCountry);
           var selTag = sel ? '<span class="country-selected-tag">Selected</span>' : '';
-          return '<div class="country-row' + (sel ? ' selected' : '') + '" data-country="' + esc(c.country) + '"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name"><span class="country-name-text">' + esc(c.name) + '</span><span class="country-subline">' + selTag + avLine + '</span></span><span class="country-price-chip">₹' + Number(c.price).toFixed(2) + '</span><button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>' + poolsHtml(c);
+          return '<div class="country-row' + (sel ? ' selected' : '') + '" data-country="' + esc(c.country) + '"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name"><span class="country-name-text">' + esc(c.name) + '</span><span class="country-subline">' + selTag + avLine + '</span></span><span class="country-price-chip">₹' + Number(c.price).toFixed(2) + '</span><button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>';
         }).join('')
       : (searching ? '<p class="empty">No country matches your search.</p>'
         : (loadingCountries ? '<p class="empty">Loading country prices...</p>'
@@ -990,30 +912,6 @@ app.get('/', needLogin, async (req, res) => {
       more.hidden = false;
       more.textContent = showAllCountries ? 'Show fewer countries' : 'Show all ' + sorted.length + ' countries';
     } else more.hidden = true;
-  }
-  // ----- Number pools for the selected country (real SastaSMS getProviders data) -----
-  function loadPools(service, country){
-    if (!service || !country) return;
-    var key = String(service) + '|' + String(country);
-    poolsState = { key: key, loading: true, pools: [], notice: '' };
-    renderCountries();
-    var seq = ++poolSeq;
-    fetch('/api/pools?service=' + encodeURIComponent(service) + '&country=' + encodeURIComponent(country), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
-      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
-      .then(function(x){
-        if (seq !== poolSeq || active !== service || String(selectedCountry) !== String(country)) return;
-        var d = x.d || {};
-        var pools = Array.isArray(d.pools) ? d.pools : [];
-        poolsState = x.ok
-          ? { key: key, loading: false, pools: pools, notice: d.notice || '' }
-          : { key: key, loading: false, pools: [], notice: 'Pool list is not available right now.' };
-        renderCountries();
-      })
-      .catch(function(){
-        if (seq !== poolSeq || active !== service || String(selectedCountry) !== String(country)) return;
-        poolsState = { key: key, loading: false, pools: [], notice: 'Pool list is not available right now.' };
-        renderCountries();
-      });
   }
   function highlightPick(){
     if (!wantCountry) return;
@@ -1046,7 +944,6 @@ app.get('/', needLogin, async (req, res) => {
     }
     renderCountries();
     highlightPick();
-    if (selectedCountry) loadPools(active, selectedCountry);
   }
   function cachedCountries(code){
     if (mem[code]) return mem[code];
@@ -1064,8 +961,6 @@ app.get('/', needLogin, async (req, res) => {
     active = code; renderServices();
     showAllCountries = false;
     selectedCountry = '';
-    poolSeq++;
-    poolsState = { key: '', loading: false, pools: [], notice: '' };
     $('country-search').value = '';
     var svc = services.filter(function(s){ return s.code === code; })[0];
     setText('country-sub', svc ? 'for ' + svc.name : '');
@@ -1177,7 +1072,7 @@ app.get('/', needLogin, async (req, res) => {
       })
       .catch(function(){ /* try again on the next poll */ });
   }
-  function startFind(svcCode, countryCode, pool){
+  function startFind(svcCode, countryCode){
     if (findBusy || findSwitching || find) return;
     var c = countryByCode(countryCode);
     if (!c) return;
@@ -1186,12 +1081,11 @@ app.get('/', needLogin, async (req, res) => {
     document.body.classList.add('find-open');
     findSetHeader(svcCode, countryCode);
     $('find-other').hidden = true;
-    var startPrice = pool && pool.price != null ? Number(pool.price) : Number(c.price);
+    var startPrice = Number(c.price);
     $('find-status').textContent = 'Attempt 1 of 600 • ₹' + startPrice.toFixed(2) + ' • retrying...';
     var cancelBtn = $('find-cancel'); cancelBtn.disabled = false; cancelBtn.textContent = 'Cancel Search';
     findBusy = true;
     var payload = { service: svcCode, country: String(c.country) };
-    if (pool && pool.operator) payload.operator = String(pool.operator);
     fetch('/api/buy/search/start', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify(payload) })
       .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
       .then(function(x){
@@ -1249,7 +1143,7 @@ app.get('/', needLogin, async (req, res) => {
       .then(function(d){
         if (d && d.state === 'found' && d.orderId) { window.location.href = '/order/' + d.orderId; return; }
         find = null; findSwitching = false; buyingCode = null;
-        startFind(svcCode, countryCode, null);
+        startFind(svcCode, countryCode);
       })
       .catch(function(){
         find = null; findSwitching = false; buyingCode = null;
@@ -1261,36 +1155,19 @@ app.get('/', needLogin, async (req, res) => {
     var c = countryByCode(code);
     if (!c || buyingCode) return;
     selectedCountry = String(c.country);
-    startFind(active, String(c.country), null);
+    startFind(active, String(c.country));
   }
   document.addEventListener('click', function(e){
     var b = e.target.closest ? e.target.closest('.svc-card') : null;
     if (b) { loadCountries(b.getAttribute('data-code')); $('country-card').scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
     var buyBtn = e.target.closest ? e.target.closest('.buy-btn') : null;
     if (buyBtn) { buy(buyBtn.getAttribute('data-country')); return; }
-    var poolRow = e.target.closest ? e.target.closest('.pool-row') : null;
-    if (poolRow) {
-      var cc = String(poolRow.getAttribute('data-country') || '');
-      var pc = countryByCode(cc);
-      var op = poolRow.getAttribute('data-operator') || '';
-      if (pc && !buyingCode) {
-        var priceEl = poolRow.querySelector('.pool-price');
-        var pPrice = priceEl ? Number(String(priceEl.textContent).replace(/[^0-9.]/g, '')) : null;
-        startFind(active, cc, { operator: op || null, price: isFinite(pPrice) ? pPrice : null });
-      }
-      return;
-    }
     var cRow = e.target.closest ? e.target.closest('.country-row') : null;
     if (cRow) {
       var ccode = String(cRow.getAttribute('data-country') || '');
       if (ccode && ccode !== String(selectedCountry)) {
         selectedCountry = ccode;
-        poolsState = { key: '', loading: false, pools: [], notice: '' };
-        renderCountries(); loadPools(active, selectedCountry);
-        var selRow = document.querySelector('.country-row.selected');
-        if (selRow && selRow.scrollIntoView) selRow.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      } else if (ccode && !poolsState.loading && poolsState.key && !poolsState.pools.length) {
-        loadPools(active, selectedCountry);
+        renderCountries();
       }
     }
   });
@@ -1360,23 +1237,6 @@ app.get('/api/countries', needLogin, async (req, res) => {
     if (prices.length) saveMinPrice(req.query.service, Math.min.apply(null, prices));
   }
   res.json(result);
-});
-
-// Real pool/operator tiers for one app + country (SastaSMS getProviders).
-app.get('/api/pools', needLogin, async (req, res) => {
-  const service = String(req.query.service || '').trim();
-  const country = String(req.query.country || '').trim();
-  if (!service || !country) return res.json({ pools: [], notice: '' });
-  if (!sastaReady()) return res.json({ pools: [], notice: 'Pool list will show when the number service is connected.' });
-  const data = await getPoolList(service, country);
-  if (!data || !data.pools) return res.json({ pools: [], notice: 'Pool list is not available right now.' });
-  // Pools with an operator id can pin that exact tier. If none have an id but there is one
-  // default pool, show it too (buying it uses the normal country buy).
-  const all = data.pools || [];
-  const withOp = all.filter(p => p.operator);
-  const pools = (withOp.length ? withOp : all.slice(0, 1)).map(p => ({ name: p.name, operator: p.operator || '', price: p.price, qty: p.qty }));
-  const note = pools.length ? '' : 'No pool breakdown is available for this app.';
-  res.json({ pools, notice: note });
 });
 
 const OUT_OF_STOCK_MSG = 'This number is out of stock at this time.';
@@ -1530,22 +1390,13 @@ app.post('/api/buy/search/start', needBuyLogin, async (req, res) => {
   if (!sastaReady()) return res.json({ error: 'Number service is not set up yet.' });
   const service = String(req.body.service || '').trim();
   const country = String(req.body.country || '').trim();
-  const operator = String(req.body.operator || '').trim();
   if (!service || !country) return res.json({ error: 'Please pick an app and a country.' });
   const uid = req.session.userId;
   const old = db.prepare("SELECT id FROM number_searches WHERE user_id = ? AND status = 'searching' LIMIT 1").get(uid);
   if (old) return res.json({ error: 'Please wait, your last purchase is still running.' });
 
   let realSp = null;
-  if (operator) {
-    // Pool buy: check the real tier for this operator and use its real price.
-    const data = await getPoolList(service, country);
-    const pool = data && data.pools ? data.pools.find(p => p.operator && p.operatorIds.includes(operator)) : null;
-    if (!pool) return res.json({ error: 'This pool is not available now. Please refresh the pool list.' });
-    realSp = pool.cost;
-  } else {
-    try { realSp = extractSupplierPrice(await sasta.getPrices(service), country, service); } catch (e) { realSp = null; }
-  }
+  try { realSp = extractSupplierPrice(await sasta.getPrices(service), country, service); } catch (e) { realSp = null; }
   if (realSp === null || !Number.isFinite(realSp)) return res.json({ error: 'Price list is not available right now.' });
   const price = sellPrice(country, realSp, service);
   if (!(realSp < price)) {
@@ -1564,7 +1415,7 @@ app.post('/api/buy/search/start', needBuyLogin, async (req, res) => {
       const r = db.prepare('UPDATE users SET balance = balance - ? WHERE id = ? AND balance >= ?').run(price, uid, price);
       if (!r.changes) throw new Error('LOW_BALANCE');
       const info = db.prepare(`INSERT INTO number_searches (user_id, service, country, price, cost, operator, max_attempts, attempts, status, created_at, expires_at, updated_at) VALUES (?,?,?,?,?,?,?,0,'searching',?,?,?)`)
-        .run(uid, service, country, price, realSp, operator || null, SEARCH_MAX_ATTEMPTS, now, now + SEARCH_WINDOW_MS, now);
+        .run(uid, service, country, price, realSp, null, SEARCH_MAX_ATTEMPTS, now, now + SEARCH_WINDOW_MS, now);
       id = info.lastInsertRowid;
     })();
   } catch (e) {
@@ -1574,7 +1425,7 @@ app.post('/api/buy/search/start', needBuyLogin, async (req, res) => {
     console.log('[search] loop error for ' + id + ': ' + ((err && err.message) || err));
     releaseSearchHold(id, 'failed', SEARCH_FAIL_MSG);
   });
-  res.json({ id, price, maxAttempts: SEARCH_MAX_ATTEMPTS, attempts: 0, secondsLeft: Math.ceil(SEARCH_WINDOW_MS / 1000), pool: operator || null });
+  res.json({ id, price, maxAttempts: SEARCH_MAX_ATTEMPTS, attempts: 0, secondsLeft: Math.ceil(SEARCH_WINDOW_MS / 1000) });
 });
 
 app.get('/api/buy/search/:id/status', needBuyLogin, (req, res) => {
