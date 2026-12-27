@@ -2153,7 +2153,7 @@ app.get('/orders', needLogin, (req, res) => {
   function cardHTML(o){
     var full = (o.dial || '') + (o.number || '');
     var copyVal = digits(full) || full;
-    return '<article class="hist-card" data-status="' + esc(o.status) + '">' +
+    return '<article class="hist-card" data-status="' + esc(o.status) + '" data-href="' + esc(o.orderUrl) + '" tabindex="0">' +
       '<div class="hist-card-top">' +
         '<div class="hist-app">' + logoHTML(o) + '<div class="hist-app-text"><b>' + esc(o.serviceName) + '</b><a class="hist-code" href="' + esc(o.orderUrl) + '">#' + esc(o.id) + '</a></div></div>' +
         '<span class="order-badge hist-badge st-' + esc(o.status) + '">' + esc(o.statusLabel) + '</span>' +
@@ -2207,16 +2207,32 @@ app.get('/orders', needLogin, (req, res) => {
     if (!t || !t.closest) return;
     if (t.closest('#hist-empty-clear')) { clearFilters(); return; }
     var b = t.closest('.hist-copy');
-    if (!b) return;
-    var text = b.getAttribute('data-copy') || '';
-    function done(ok){ b.textContent = ok ? 'Copied' : 'Failed'; setTimeout(function(){ b.textContent = 'Copy'; }, 1500); }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
-    } else {
-      var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
-      var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
-      ta.remove(); done(ok);
+    if (b) {
+      var text = b.getAttribute('data-copy') || '';
+      function done(ok){ b.textContent = ok ? 'Copied' : 'Failed'; setTimeout(function(){ b.textContent = 'Copy'; }, 1500); }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(function(){ done(true); }, function(){ done(false); });
+      } else {
+        var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+        var ok = false; try { ok = document.execCommand('copy'); } catch (err) {}
+        ta.remove(); done(ok);
+      }
+      return;
     }
+    // Whole card opens the order/OTP view. Buttons and links inside the card
+    // keep their own action.
+    if (t.closest('button, a, input, select, textarea, label')) return;
+    var card = t.closest('.hist-card');
+    if (!card) return;
+    var href = card.getAttribute('data-href');
+    if (href) window.location.href = href;
+  });
+  document.addEventListener('keydown', function(e){
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains('hist-card')) return;
+    var href = t.getAttribute('data-href');
+    if (href) { e.preventDefault(); window.location.href = href; }
   });
   statNum();
   render();
