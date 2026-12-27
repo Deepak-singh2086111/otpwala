@@ -134,6 +134,7 @@ CREATE TABLE IF NOT EXISTS number_searches (
   attempts INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'searching',
   order_id INTEGER,
+  operator TEXT,
   error TEXT,
   created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL,
@@ -171,6 +172,14 @@ const userCols = db.prepare('PRAGMA table_info(users)').all();
 if (!userCols.some(c => c.name === 'last_seen')) {
   db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
 }
+
+// Older site.db files have number_searches without the operator (pool) column. Add it.
+try {
+  const nsCols = db.prepare('PRAGMA table_info(number_searches)').all();
+  if (nsCols.length && !nsCols.some(c => c.name === 'operator')) {
+    db.exec('ALTER TABLE number_searches ADD COLUMN operator TEXT');
+  }
+} catch (e) {}
 
 // Older site.db files have no terms_accepted_at column for users. Add it.
 if (!userCols.some(c => c.name === 'terms_accepted_at')) {
