@@ -876,3 +876,5 @@ body.has-bnav .wa-float{bottom:78px}
   .country-head h2{font-size:16px}
   .country-head .sort-select{min-width:66px;padding:7px 22px 7px 8px;font-size:12px}
 }
+.country-count{font-size:12px}
+.country-empty-actions{display:flex;justify-content:center;margin:10px 0 2px}

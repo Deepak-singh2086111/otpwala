@@ -834,7 +834,7 @@ app.get('/', needLogin, async (req, res) => {
 </section>
 
 <section class="card" id="country-card">
-<div class="section-head country-head"><div class="country-head-text"><h2 id="country-title">Top countries</h2><span class="muted country-sub" id="country-sub"></span></div>
+<div class="section-head country-head"><div class="country-head-text"><h2 id="country-title">Top countries</h2><span class="muted country-sub" id="country-sub"></span><span class="muted country-count" id="country-count"></span></div>
 <div class="country-sort">
 <select id="sort-qty" class="input sort-select" aria-label="Sort by quantity">
 <option value="qty_desc" selected>Qty ↓</option>
@@ -865,8 +865,9 @@ app.get('/', needLogin, async (req, res) => {
   var $ = function(id){ return document.getElementById(id); };
   var services = Array.isArray(boot.services) ? boot.services : [];
   var active = null, showAll = false, showAllCountries = false, countries = [], buyingCode = null;
-  var selectedCountry = '', poolSeq = 0;
+  var selectedCountry = '', poolSeq = 0, loadingCountries = false;
   var sortBy = 'qty', sortDir = 'desc';
+  function setText(id, txt){ var el = $(id); if (el) el.textContent = txt; }
   var wantCountry = boot.wantCountry || '';
   var mem = {};
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]; }); }
@@ -909,8 +910,8 @@ app.get('/', needLogin, async (req, res) => {
   function fmtAvail(n){
     n = Number(n);
     if (!isFinite(n) || n < 0) return '';
-    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M available';
-    if (n >= 1000) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K available';
+    if (n >= 1e6) return String(Math.round(n / 1e5) / 10) + 'M available';
+    if (n >= 1000) return String(Math.round(n / 1e2) / 10) + 'K available';
     return n.toLocaleString('en-IN') + ' available';
   }
   function countryAvail(c){
@@ -953,8 +954,10 @@ app.get('/', needLogin, async (req, res) => {
           var sel = String(c.country) === String(selectedCountry);
           return '<div class="country-row' + (sel ? ' selected' : '') + '" data-country="' + esc(c.country) + '"><span class="country-flag">' + esc(c.flag || '🌐') + '</span><span class="country-name"><span class="country-name-text">' + esc(c.name) + '</span>' + avLine + '</span><span class="country-price-chip">₹' + Number(c.price).toFixed(2) + '</span><button type="button" class="btn btn-primary btn-sm buy-btn" data-country="' + esc(c.country) + '"' + (buyingCode ? ' disabled' : '') + '>' + (buyingCode === c.country ? 'Buying...' : 'Buy') + '</button></div>';
         }).join('')
-      : (searching ? '<p class="empty">No country matches your search.</p>' : '<p class="empty">No country price is available for this service.</p>');
-    $('country-count').textContent = all.length ? (all.length === 1 ? '1 country' : all.length + ' countries') : '';
+      : (searching ? '<p class="empty">No country matches your search.</p>'
+        : (loadingCountries ? '<p class="empty">Loading country prices...</p>'
+        : '<p class="empty">No country price is available for this service.</p><div class="country-empty-actions"><button type="button" class="btn btn-outline btn-sm" id="country-retry">Retry</button></div>'));
+    setText('country-count', all.length ? (all.length === 1 ? '1 country' : all.length + ' countries') : '');
     var more = $('country-more');
     if (!searching && sorted.length > 25) {
       more.hidden = false;
@@ -964,6 +967,7 @@ app.get('/', needLogin, async (req, res) => {
   // ----- Number pools for the selected country (real SastaSMS getProviders data) -----
   function loadPools(service, country){
     var wrap = $('pools-wrap'), list = $('pools-list'), note = $('pools-note');
+    if (!wrap || !list || !note) return;
     if (!service || !country) { wrap.hidden = true; return; }
     var c = countryByCode(country);
     $('pools-for').textContent = c ? ((c.flag ? c.flag + ' ' : '') + c.name) : '';
@@ -1010,6 +1014,7 @@ app.get('/', needLogin, async (req, res) => {
     if (changed) renderServices();
   }
   function showCountries(list, notice){
+    loadingCountries = false;
     countries = Array.isArray(list) ? list : [];
     if (wantCountry && countries.some(function(c){ return String(c.country) === String(wantCountry); })) showAllCountries = true;
     var n = $('country-notice');
@@ -1022,7 +1027,7 @@ app.get('/', needLogin, async (req, res) => {
     renderCountries();
     highlightPick();
     if (selectedCountry) loadPools(active, selectedCountry);
-    else { $('pools-wrap').hidden = true; }
+    else { var pw2 = $('pools-wrap'); if (pw2) pw2.hidden = true; }
   }
   function cachedCountries(code){
     if (mem[code]) return mem[code];
@@ -1041,11 +1046,13 @@ app.get('/', needLogin, async (req, res) => {
     showAllCountries = false;
     selectedCountry = '';
     poolSeq++;
-    $('pools-list').innerHTML = ''; $('pools-wrap').hidden = true;
+    var pw = $('pools-wrap'), pl = $('pools-list');
+    if (pl) pl.innerHTML = ''; if (pw) pw.hidden = true;
     $('country-search').value = '';
     var svc = services.filter(function(s){ return s.code === code; })[0];
-    $('country-sub').textContent = svc ? 'for ' + svc.name : '';
-    $('country-count').textContent = '';
+    setText('country-sub', svc ? 'for ' + svc.name : '');
+    setText('country-count', '');
+    loadingCountries = true;
     if (preloaded && Array.isArray(preloaded.countries) && preloaded.countries.length) {
       showCountries(preloaded.countries, preloaded.notice);
       saveCountries(code, { countries: preloaded.countries, notice: preloaded.notice || '' });
@@ -1069,7 +1076,8 @@ app.get('/', needLogin, async (req, res) => {
           return;
         }
         if (!x.ok || d.error) {
-          if (!cached || !cached.countries || !cached.countries.length) showCountries([], d.error || 'Country prices are not available right now.');
+          if (cached && cached.countries && cached.countries.length) showCountries(cached.countries, 'Prices may be old. Could not refresh the price list right now.');
+          else showCountries([], d.error || 'Country prices are not available right now.');
           return;
         }
         var data = { countries: list, notice: d.notice || '' };
@@ -1079,7 +1087,8 @@ app.get('/', needLogin, async (req, res) => {
       .catch(function(){
         if (active !== code) return;
         if (attempt < 1) { setTimeout(function(){ if (active === code) fetchCountries(code, attempt + 1, cached); }, 1200); return; }
-        if (!cached || !cached.countries || !cached.countries.length) showCountries([], 'Country prices are not available right now.');
+        if (cached && cached.countries && cached.countries.length) showCountries(cached.countries, 'Prices may be old. Could not refresh the price list right now.');
+        else showCountries([], 'Country prices are not available right now.');
       });
   }
   // ----- "Finding Number..." modal: real retry loop on the server -----
@@ -1265,6 +1274,7 @@ app.get('/', needLogin, async (req, res) => {
     var t = e.target;
     if (!t || !t.closest) return;
     if (t.closest('#find-cancel') || t.closest('#find-x')) { cancelFind(); return; }
+    if (t.closest('#country-retry')) { loadCountries(active); return; }
     if (t.id === 'find-back') { cancelFind(); return; }
     var row = t.closest('.find-country-row');
     if (row) switchFindCountry(row.getAttribute('data-country'));
