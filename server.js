@@ -182,14 +182,20 @@ ${WA_FLOAT}
   }
 
   let actions = '';
+  let bottomNav = '';
   // Admin link only for the signed-in admin; the secret path is never shown to others
   if (s.isAdmin) {
     actions += `<a href="${esc(process.env.ADMIN_PATH)}" class="admin-chip" title="Admin panel">Admin</a>`;
   }
   if (s.userId) {
-    const row = db.prepare('SELECT balance FROM users WHERE id = ?').get(s.userId);
-    const chip = row ? `<a href="/wallet" class="wallet-chip" title="Wallet balance">Wallet: Rs ${row.balance.toFixed(2)}</a>` : '';
-    actions += `${chip}<a href="/orders" class="nav-link${opts.navActive === 'orders' ? ' is-active' : ''}">Orders</a><a href="/logout" class="nav-link">Log out</a>`;
+    const row = db.prepare('SELECT name, email, balance FROM users WHERE id = ?').get(s.userId);
+    if (row) {
+      const initial = (String(row.name || '').trim().charAt(0) || 'U').toUpperCase();
+      actions += `<div class="top-acct"><a href="/wallet" class="top-wallet" title="Wallet balance: add money"><span class="top-wallet-val">₹${Number(row.balance || 0).toFixed(2)}</span><span class="top-plus" aria-hidden="true">+</span></a><button type="button" class="avatar-btn" id="acct-btn" aria-label="Account menu" aria-expanded="false">${esc(initial)}</button><div class="acct-menu" id="acct-menu" hidden><div class="acct-head"><b>${esc(row.name || 'User')}</b><span>${esc(row.email || '')}</span></div><a href="/wallet">Wallet</a><a href="/orders">Order History</a><a href="/stats">Stats</a><a href="/settings">Settings</a><a href="/logout" class="acct-out">Log out</a></div></div>`;
+    } else {
+      actions += `<a href="/logout" class="nav-link">Log out</a>`;
+    }
+    if (!opts.admin) bottomNav = bottomNavHtml(opts.tab || '');
   } else if (!s.isAdmin) {
     actions = `<a href="/login" class="nav-link">Log in</a><a href="/signup" class="btn btn-primary btn-sm">Sign up</a>`;
   } else {
@@ -219,17 +225,48 @@ ${WA_FLOAT}
 
   return `<!doctype html>
 <html lang="en"><head>${head}
-</head><body>
+</head><body${bottomNav ? ' class="has-bnav"' : ''}>
 <header class="topbar"><div class="nav">
 <a class="brand" href="/"><span class="brand-icon">${BOLT_SVG}</span><span class="brand-name">SastaNumber</span></a>
 <nav class="nav-actions">${actions}</nav>
 </div></header>
 <main class="wrap">${body}</main>
 ${SITE_FOOTER}
+${bottomNav}
 ${WA_FLOAT}
+${s.userId ? TOPBAR_JS : ''}
 </body></html>`;
 };
 
+const TOPBAR_JS = `<script>
+(function(){
+  var btn = document.getElementById('acct-btn'), menu = document.getElementById('acct-menu');
+  if (!btn || !menu) return;
+  function close(){ menu.hidden = true; btn.setAttribute('aria-expanded', 'false'); }
+  btn.addEventListener('click', function(e){
+    e.stopPropagation();
+    var open = menu.hidden;
+    menu.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  });
+  document.addEventListener('click', function(e){
+    if (!menu.hidden && !e.target.closest('#acct-menu') && !e.target.closest('#acct-btn')) close();
+  });
+  document.addEventListener('keydown', function(e){ if (e.key === 'Escape') close(); });
+})();
+</script>`;
+
+function bottomNavHtml(tab) {
+  const ic = {
+    services: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>`,
+    history: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+    stats: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="4" y1="20" x2="4" y2="12"/><line x1="10" y1="20" x2="10" y2="6"/><line x1="16" y1="20" x2="16" y2="10"/><line x1="21" y1="20" x2="21" y2="4"/></svg>`,
+    wallet: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12V8a2 2 0 0 0-2-2H5a2 2 0 0 1 0-4h13v4"/><path d="M3 6v12a2 2 0 0 0 2 2h15a2 2 0 0 0 2-2v-4"/><circle cx="17" cy="14" r="1.5"/></svg>`,
+    settings: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+  };
+  const item = (key, href, label) => `<a href="${href}" class="bn-item${tab === key ? ' is-active' : ''}"${tab === key ? ' aria-current="page"' : ''}>${ic[key]}<span>${label}</span></a>`;
+  return `<nav class="bottom-nav" aria-label="Main navigation">${item('services', '/', 'Services')}${item('history', '/orders', 'History')}${item('stats', '/stats', 'Stats')}${item('wallet', '/wallet', 'Wallet')}${item('settings', '/settings', 'Settings')}</nav>`;
+}
 const authPage = (req, title, body) => page(req, title, body, { auth: true });
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1105,7 +1142,7 @@ app.get('/', needLogin, async (req, res) => {
   }
   loadSvcList();
 })();
-</script>`));
+</script>`, { tab: 'services' }));
 });
 
 app.get('/api/services', needLogin, async (req, res) => {
@@ -1728,6 +1765,139 @@ ${appLogoChip(sm, 'order-app-icon')}
 </script>`));
 });
 
+// ---------- Stats page (real data of the logged-in user only) ----------
+const IST_OFFSET_MS = 19800 * 1000;
+
+app.get('/stats', needLogin, (req, res) => {
+  const uid = req.session.userId;
+  const user = db.prepare('SELECT name, balance FROM users WHERE id = ?').get(uid) || { balance: 0 };
+  const orders = db.prepare('SELECT service, country, price, status, refunded, created_at FROM orders WHERE user_id = ?').all(uid);
+  const depsSum = Number(db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM deposits WHERE user_id = ? AND status = 'approved'").get(uid).s) || 0;
+  const recSum = Number(db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM recharges WHERE user_id = ? AND status = 'paid'").get(uid).s) || 0;
+  const adjSum = Number(db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM wallet_adjustments WHERE user_id = ? AND amount > 0").get(uid).s) || 0;
+  const totalAdded = depsSum + recSum + adjSum;
+  let done = 0, cancelled = 0, active = 0, spent = 0;
+  const appCount = new Map(), countryCount = new Map();
+  const dayMap = new Map();
+  const now = Date.now();
+  for (let i = 6; i >= 0; i--) {
+    const k = new Date(now - i * 86400000 + IST_OFFSET_MS).toISOString().slice(0, 10);
+    dayMap.set(k, { key: k, count: 0, spent: 0 });
+  }
+  for (const o of orders) {
+    if (o.status === 'done') done++;
+    else if (o.status === 'cancelled' || o.status === 'expired') cancelled++;
+    else if (o.status === 'waiting') active++;
+    if (!o.refunded) spent += Number(o.price) || 0;
+    appCount.set(o.service, (appCount.get(o.service) || 0) + 1);
+    countryCount.set(String(o.country), (countryCount.get(String(o.country)) || 0) + 1);
+    const k = new Date(createdMs(o) + IST_OFFSET_MS).toISOString().slice(0, 10);
+    if (dayMap.has(k)) {
+      const d = dayMap.get(k);
+      d.count++;
+      if (!o.refunded) d.spent += Number(o.price) || 0;
+    }
+  }
+  const topOf = map => { let best = null, n = 0; for (const [k, v] of map) if (v > n) { best = k; n = v; } return best ? { key: best, n } : null; };
+  const topApp = topOf(appCount);
+  const topCountry = topOf(countryCount);
+  let topAppName = '—', topAppSub = 'No orders yet';
+  if (topApp) { const sm = serviceMeta(topApp.key); topAppName = sm.name; topAppSub = topApp.n + (topApp.n === 1 ? ' order' : ' orders'); }
+  let topCountryName = '—', topCountrySub = 'No orders yet';
+  if (topCountry) { const cm = countryMeta(topCountry.key); topCountryName = (cm.flag ? cm.flag + ' ' : '') + cm.name; topCountrySub = topCountry.n + (topCountry.n === 1 ? ' order' : ' orders'); }
+  const days = Array.from(dayMap.values());
+  const maxCount = Math.max(1, ...days.map(d => d.count));
+  const daysHtml = days.map(d => {
+    const label = new Date(d.key + 'T12:00:00Z').toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short' });
+    const pct = d.count ? Math.max(8, Math.round(d.count / maxCount * 100)) : 0;
+    return `<div class="sd-row"><span class="sd-day">${esc(label)}</span><span class="sd-bar-wrap"><span class="sd-bar" style="width:${pct}%"></span></span><span class="sd-val">${d.count} ${d.count === 1 ? 'order' : 'orders'}${d.spent ? ' · ₹' + d.spent.toFixed(2) : ''}</span></div>`;
+  }).join('');
+  const stat = (cls, icon, num, label) => `<div class="hist-stat"><span class="hist-stat-icon ${cls}" aria-hidden="true">${icon}</span><span class="hist-stat-num">${num}</span><span class="hist-stat-label">${label}</span></div>`;
+  const icList = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
+  const icCheck = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`;
+  const icX = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>`;
+  const icRupee = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12"/><path d="M6 8h12"/><path d="M6 13l8.5 8"/><path d="M6 13h3a4 4 0 0 0 0-8"/></svg>`;
+  const icWallet = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12V8a2 2 0 0 0-2-2H5a2 2 0 0 1 0-4h13v4"/><path d="M3 6v12a2 2 0 0 0 2 2h15a2 2 0 0 0 2-2v-4"/><circle cx="17" cy="14" r="1.5"/></svg>`;
+  const icPlus = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+  res.send(page(req, 'SastaNumber - Stats', `<section class="hist-head"><div class="hist-title"><span class="hist-title-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="20" x2="4" y2="12"/><line x1="10" y1="20" x2="10" y2="6"/><line x1="16" y1="20" x2="16" y2="10"/><line x1="21" y1="20" x2="21" y2="4"/></svg></span><div><h1>Stats</h1><p class="muted hist-sub">Your real order numbers</p></div></div></section>
+<section class="hist-stats">
+${stat('blue', icList, orders.length, 'Total Orders')}
+${stat('green', icCheck, done, 'Completed')}
+${stat('red', icX, cancelled, 'Cancelled / Expired')}
+${stat('orange', icRupee, '₹' + spent.toFixed(2), 'Total Spent')}
+${stat('blue', icWallet, '₹' + Number(user.balance || 0).toFixed(2), 'Wallet Balance')}
+${stat('green', icPlus, '₹' + totalAdded.toFixed(2), 'Total Added')}
+</section>
+<section class="stats-two">
+<div class="card stats-mini"><span class="hist-stat-label">Most used app</span><b>${esc(topAppName)}</b><span class="muted">${esc(topAppSub)}</span></div>
+<div class="card stats-mini"><span class="hist-stat-label">Most used country</span><b>${esc(topCountryName)}</b><span class="muted">${esc(topCountrySub)}</span></div>
+</section>
+<section class="card stats-days-card">
+<div class="section-head"><h2>Last 7 days</h2><span class="muted">${active ? active + ' active now' : ''}</span></div>
+${orders.length ? daysHtml : '<p class="muted">No orders yet. Buy a number to see your daily numbers here.</p>'}
+</section>`, { tab: 'stats' }));
+});
+
+// ---------- Settings page ----------
+function renderSettings(req, msg, isErr) {
+  const u = db.prepare('SELECT id, name, email, balance, created_at FROM users WHERE id = ?').get(req.session.userId);
+  if (!u) return null;
+  const orderCount = db.prepare('SELECT COUNT(*) AS c FROM orders WHERE user_id = ?').get(u.id).c;
+  let joined = '';
+  if (u.created_at) {
+    const t = Date.parse(String(u.created_at).replace(' ', 'T') + (String(u.created_at).includes('Z') || String(u.created_at).includes('+') ? '' : 'Z'));
+    if (Number.isFinite(t)) joined = shortDate(t);
+  }
+  return page(req, 'SastaNumber - Settings', `<section class="hist-head"><div class="hist-title"><span class="hist-title-icon" aria-hidden="true"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1.08-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1.08 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><div><h1>Settings</h1><p class="muted hist-sub">Profile and account security</p></div></div></section>
+${msg ? `<div class="${isErr ? 'err' : 'ok'} set-msg" role="status">${esc(msg)}</div>` : ''}
+<section class="card set-card">
+<h2>Profile</h2>
+<div class="set-row"><span>Name</span><b>${esc(u.name)}</b></div>
+<div class="set-row"><span>Email</span><b>${esc(u.email)}</b></div>
+<div class="set-row"><span>Wallet balance</span><b>₹${Number(u.balance || 0).toFixed(2)}</b></div>
+<div class="set-row"><span>Total orders</span><b>${orderCount}</b></div>
+${joined ? `<div class="set-row"><span>Member since</span><b>${esc(joined)}</b></div>` : ''}
+</section>
+<section class="card set-card">
+<h2>Change password</h2>
+<p class="muted set-hint">Enter your current password, then choose a new password of at least 8 characters.</p>
+<form method="post" action="/settings/password" class="form set-pw-form" autocomplete="off">
+<label class="field-label" for="pw-cur">Current password</label>
+<input class="input" id="pw-cur" name="current" type="password" autocomplete="current-password" required>
+<label class="field-label" for="pw-new">New password (8+ characters)</label>
+<input class="input" id="pw-new" name="new_password" type="password" autocomplete="new-password" minlength="8" required>
+<label class="field-label" for="pw-new2">Confirm new password</label>
+<input class="input" id="pw-new2" name="confirm_password" type="password" autocomplete="new-password" minlength="8" required>
+<button class="btn btn-primary btn-block" type="submit">Update password</button>
+</form>
+</section>
+<section class="card set-card">
+<h2>Account</h2>
+<a class="btn btn-outline btn-block set-link-btn" href="/orders">Order History</a>
+<a class="btn btn-outline btn-block set-link-btn" href="/wallet">Wallet</a>
+<a class="btn btn-danger btn-block set-logout" href="/logout">Log out</a>
+</section>`, { tab: 'settings' });
+}
+
+app.get('/settings', needLogin, (req, res) => {
+  const html = renderSettings(req);
+  if (!html) return res.redirect('/login');
+  res.send(html);
+});
+
+app.post('/settings/password', needLogin, (req, res) => {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.session.userId);
+  if (!u) return res.redirect('/login');
+  const cur = String(req.body.current || '');
+  const nw = String(req.body.new_password || '');
+  const nw2 = String(req.body.confirm_password || '');
+  if (!bcrypt.compareSync(cur, u.password_hash)) return res.send(renderSettings(req, 'Current password is wrong. Password was not changed.', true));
+  if (nw.length < 8) return res.send(renderSettings(req, 'New password must be at least 8 characters. Password was not changed.', true));
+  if (nw !== nw2) return res.send(renderSettings(req, 'The two new passwords do not match. Password was not changed.', true));
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(bcrypt.hashSync(nw, 12), u.id);
+  res.send(renderSettings(req, 'Password changed. Use the new password next time you log in.', false));
+});
+
 // ---------- Order History (My orders) ----------
 
 // CSV of the logged-in user's own orders. No other user's data is ever included.
@@ -1939,7 +2109,7 @@ app.get('/orders', needLogin, (req, res) => {
   statNum();
   render();
 })();
-</script>`, { navActive: 'orders' }));
+</script>`, { tab: 'history' }));
 });
 
 // ---------- Wallet ----------
@@ -2247,7 +2417,7 @@ ${spendHtml}
 <section class="card" id="adjustment-history">
 <div class="section-head"><h2>Wallet adjustments</h2><span class="muted">${adjustments.length ? adjustments.length + (adjustments.length === 1 ? ' entry' : ' entries') : ''}</span></div>
 ${adjHtml}
-</section>`));
+</section>`, { tab: 'wallet' }));
 });
 
 // Screenshot of a deposit: only the owner and the admin can open it
