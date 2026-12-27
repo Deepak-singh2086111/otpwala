@@ -744,15 +744,35 @@ async function getCountryList(service) {
   }
   const hit = countryCache.get(key);
   if (hit && Date.now() - hit.at < LIST_TTL) return { countries: hit.list };
-  try {
-    const data = await sasta.getPrices(key);
-    const countries = buildCountryList(data, key);
-    if (!countries) return { error: 'Price list is not available right now.' };
-    countryCache.set(key, { at: Date.now(), list: countries });
-    return { countries };
-  } catch (e) {
-    return { error: 'Price list is not available right now.' };
+  let data = null, err = '';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      data = await sasta.getPrices(key);
+      const countries = buildCountryList(data, key);
+      if (countries && countries.length) {
+        countryCache.set(key, { at: Date.now(), list: countries });
+        return { countries };
+      }
+      err = 'empty or unexpected price list';
+    } catch (e) {
+      err = (e && e.message) || 'request failed';
+    }
+    if (attempt === 0) await new Promise(r => setTimeout(r, 500));
   }
+  try {
+    const safeErr = String(err || '').replace(/api_key=[^&\s]+/gi, 'api_key=***');
+    const safeRaw = JSON.stringify(data == null ? null : data).replace(/api_key=[^&"\s]+/gi, 'api_key=***').slice(0, 240);
+    console.log('[countries] ' + key + ' failed: ' + safeErr + ' raw=' + safeRaw);
+  } catch (e) {}
+  // Never hide the country list on a bad API moment: use the last good list, then saved prices.
+  if (hit && Array.isArray(hit.list) && hit.list.length) {
+    return { countries: hit.list, notice: 'Prices may be old. Could not refresh the price list right now.' };
+  }
+  const seeded = seededCountries(key);
+  if (seeded && seeded.length) {
+    return { countries: seeded, notice: 'Showing saved prices. Could not refresh the price list right now.' };
+  }
+  return { error: 'Price list is not available right now.' };
 }
 
 // ---------- Home (buy page) ----------
@@ -1026,28 +1046,41 @@ app.get('/', needLogin, async (req, res) => {
     var svc = services.filter(function(s){ return s.code === code; })[0];
     $('country-sub').textContent = svc ? 'for ' + svc.name : '';
     $('country-count').textContent = '';
-    if (preloaded) {
+    if (preloaded && Array.isArray(preloaded.countries) && preloaded.countries.length) {
       showCountries(preloaded.countries, preloaded.notice);
-      if (preloaded.countries && preloaded.countries.length) saveCountries(code, { countries: preloaded.countries, notice: preloaded.notice || '' });
+      saveCountries(code, { countries: preloaded.countries, notice: preloaded.notice || '' });
       return;
     }
     var c = cachedCountries(code);
-    if (c) showCountries(c.countries, c.notice);
-    else showCountries([], '');
-    fetch('/api/countries?service=' + encodeURIComponent(code))
-      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok, d: d }; }); })
+    if (c && Array.isArray(c.countries) && c.countries.length) showCountries(c.countries, c.notice);
+    else showCountries([], 'Loading country prices...');
+    fetchCountries(code, 0, c);
+  }
+  function fetchCountries(code, attempt, cached){
+    fetch('/api/countries?service=' + encodeURIComponent(code), { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      .then(function(r){ return r.json().then(function(d){ return { ok: r.ok && !r.redirected, d: d }; }); })
       .then(function(x){
         if (active !== code) return;
         var d = x.d || {};
-        if (!x.ok || d.error) {
-          if (!c) showCountries([], d.error || 'Country prices are not available right now.');
+        var list = Array.isArray(d.countries) ? d.countries : [];
+        if ((!x.ok || d.error || !list.length) && attempt < 1) {
+          // Try once more before showing an error.
+          setTimeout(function(){ if (active === code) fetchCountries(code, attempt + 1, cached); }, 1200);
           return;
         }
-        var data = { countries: Array.isArray(d.countries) ? d.countries : [], notice: d.notice || '' };
-        saveCountries(code, data);
+        if (!x.ok || d.error) {
+          if (!cached || !cached.countries || !cached.countries.length) showCountries([], d.error || 'Country prices are not available right now.');
+          return;
+        }
+        var data = { countries: list, notice: d.notice || '' };
+        if (data.countries.length) saveCountries(code, data);
         showCountries(data.countries, data.notice);
       })
-      .catch(function(){ if (active === code && !c) showCountries([], 'Country prices are not available right now.'); });
+      .catch(function(){
+        if (active !== code) return;
+        if (attempt < 1) { setTimeout(function(){ if (active === code) fetchCountries(code, attempt + 1, cached); }, 1200); return; }
+        if (!cached || !cached.countries || !cached.countries.length) showCountries([], 'Country prices are not available right now.');
+      });
   }
   // ----- "Finding Number..." modal: real retry loop on the server -----
   var find = null;         // active search: { id, service, country, price, maxAttempts, attempts }
