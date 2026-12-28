@@ -550,8 +550,8 @@ ${field('Password', ICON_LOCK, '<input name="password" type="password" placehold
 
 // ---------- Google indexing: sitemap, robots, public home page ----------
 const SITE_URL = 'https://sastanumber.dpdns.org';
-const HOME_TITLE = 'ओटीपी वाला - सस्ते वर्चुअल नंबर और OTP';
-const HOME_DESC = 'SastaNumber पर WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए सस्ते अस्थायी वर्चुअल नंबर और OTP मिलते हैं।';
+const HOME_TITLE = 'सस्ता नंबर - सस्ते वर्चुअल नंबर और OTP';
+const HOME_DESC = 'सस्ता नंबर पर WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए सस्ते अस्थायी वर्चुअल नंबर और OTP मिलते हैं।';
 
 app.get('/sitemap.xml', (req, res) => {
   res.set('Content-Type', 'application/xml; charset=utf-8');
@@ -568,8 +568,8 @@ app.get('/robots.txt', (req, res) => {
 });
 
 const homePublicBody = `<section class="card pub-hero">
-<p class="eyebrow">SastaNumber · ओटीपी वाला</p>
-<h1>ओटीपी वाला - सस्ते वर्चुअल नंबर और OTP</h1>
+<p class="eyebrow">SastaNumber</p>
+<h1>सस्ता नंबर - सस्ते वर्चुअल नंबर और OTP</h1>
 <p class="pub-lead">SastaNumber एक OTP और वर्चुअल नंबर वेबसाइट है। यहाँ आप WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए अस्थायी वर्चुअल नंबर बहुत कम कीमत में ले सकते हैं और अपना OTP देख सकते हैं।</p>
 <div class="pub-cta">
 <a class="btn btn-primary" href="/signup">Sign up — नया अकाउंट बनाएं</a>
