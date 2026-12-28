@@ -886,11 +886,11 @@ app.get('/', async (req, res) => {
 <div class="section-head country-head"><div class="country-head-text"><h2 id="country-title">Top countries</h2><span class="muted country-sub" id="country-sub"></span><span class="muted country-count" id="country-count"></span></div>
 <div class="country-sort">
 <select id="sort-qty" class="input sort-select" aria-label="Sort by quantity">
-<option value="qty_desc" selected>Qty ↓</option>
+<option value="qty_desc">Qty ↓</option>
 <option value="qty_asc">Qty ↑</option>
 </select>
 <select id="sort-price" class="input sort-select" aria-label="Sort by price">
-<option value="price_asc">Price ↑</option>
+<option value="price_asc" selected>Price ↑</option>
 <option value="price_desc">Price ↓</option>
 </select>
 </div></div>
@@ -910,7 +910,7 @@ app.get('/', async (req, res) => {
   var services = Array.isArray(boot.services) ? boot.services : [];
   var active = null, showAll = false, showAllCountries = false, countries = [], buyingCode = null;
   var selectedCountry = '', loadingCountries = false;
-  var sortBy = 'qty', sortDir = 'desc';
+  var sortBy = 'price', sortDir = 'asc';
   function setText(id, txt){ var el = $(id); if (el) el.textContent = txt; }
   var wantCountry = boot.wantCountry || '';
   var mem = {};
