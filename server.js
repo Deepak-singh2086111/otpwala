@@ -163,7 +163,9 @@ const page = (req, title, body, opts = {}) => {
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/style.css">`;
+<link rel="stylesheet" href="/style.css">
+${opts.desc ? `<meta name="description" content="${esc(opts.desc)}">` : ''}
+${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ''}`;
 
   if (opts.auth) {
     return `<!doctype html>
@@ -546,6 +548,65 @@ ${field('Password', ICON_LOCK, '<input name="password" type="password" placehold
 <p class="alt">New here? <a href="/signup">Create account</a></p>
 </section>`;
 
+// ---------- Google indexing: sitemap, robots, public home page ----------
+const SITE_URL = 'https://sastanumber.dpdns.org';
+const HOME_TITLE = 'ओटीपी वाला - सस्ते वर्चुअल नंबर और OTP';
+const HOME_DESC = 'SastaNumber पर WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए सस्ते अस्थायी वर्चुअल नंबर और OTP मिलते हैं।';
+
+app.get('/sitemap.xml', (req, res) => {
+  res.set('Content-Type', 'application/xml; charset=utf-8');
+  res.send(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n<url><loc>${SITE_URL}/</loc></url>\n</urlset>\n`);
+});
+
+app.get('/robots.txt', (req, res) => {
+  const privatePaths = ['/login', '/signup', '/admin', '/wallet', '/history', '/orders', '/order/', '/stats', '/settings', '/buy', '/terms', '/api/', '/deposit', '/deposit-shot/', '/logout', '/forgot-password'];
+  const adminPath = (process.env.ADMIN_PATH || '').trim();
+  if (adminPath && !privatePaths.includes(adminPath)) privatePaths.push(adminPath);
+  const lines = ['User-agent: *', 'Allow: /', ...privatePaths.map(p => 'Disallow: ' + p), '', 'Sitemap: ' + SITE_URL + '/sitemap.xml'];
+  res.set('Content-Type', 'text/plain; charset=utf-8');
+  res.send(lines.join('\n') + '\n');
+});
+
+const homePublicBody = `<section class="card pub-hero">
+<p class="eyebrow">SastaNumber · ओटीपी वाला</p>
+<h1>ओटीपी वाला - सस्ते वर्चुअल नंबर और OTP</h1>
+<p class="pub-lead">SastaNumber एक OTP और वर्चुअल नंबर वेबसाइट है। यहाँ आप WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए अस्थायी वर्चुअल नंबर बहुत कम कीमत में ले सकते हैं और अपना OTP देख सकते हैं।</p>
+<div class="pub-cta">
+<a class="btn btn-primary" href="/signup">Sign up — नया अकाउंट बनाएं</a>
+<a class="btn btn-outline" href="/login">Login — लॉग इन करें</a>
+</div>
+</section>
+
+<section class="card">
+<h2>किन ऐप्स के लिए नंबर मिलते हैं?</h2>
+<ul class="pub-apps">
+<li class="pub-app"><span class="dot" style="background:#25D366">W</span>WhatsApp</li>
+<li class="pub-app"><span class="dot" style="background:#229ED9">T</span>Telegram</li>
+<li class="pub-app"><span class="dot" style="background:#EA4335">G</span>Google, Gmail, YouTube</li>
+<li class="pub-app"><span class="dot" style="background:#1877F2">f</span>Facebook</li>
+<li class="pub-app"><span class="dot" style="background:#E1306C">I</span>Instagram</li>
+<li class="pub-app"><span class="dot" style="background:#0f172a;border:1px solid #334155">X</span>X (Twitter)</li>
+<li class="pub-app"><span class="dot" style="background:#111827;border:1px solid #334155">♪</span>TikTok</li>
+<li class="pub-app"><span class="dot" style="background:#FF9900">a</span>Amazon</li>
+<li class="pub-app"><span class="dot" style="background:#5865F2">D</span>Discord</li>
+</ul>
+<p class="muted">… और भी बहुत सारे ऐप्स और देशों के नंबर उपलब्ध हैं।</p>
+</section>
+
+<section class="card">
+<h2>यह कैसे काम करता है?</h2>
+<ol class="pub-steps">
+<li class="pub-step"><span class="pub-num">1</span><div><b>अकाउंट बनाइए</b><p class="muted">Sign up करें और अपने वॉलेट में UPI से पैसे डालें।</p></div></li>
+<li class="pub-step"><span class="pub-num">2</span><div><b>ऐप और देश चुनिए</b><p class="muted">WhatsApp, Telegram, Google या दूसरा ऐप चुनें और देश चुनकर नंबर लें।</p></div></li>
+<li class="pub-step"><span class="pub-num">3</span><div><b>OTP देखिए</b><p class="muted">नंबर 20 मिनट तक चालू रहता है। इस दौरान आप OTP देख सकते हैं।</p></div></li>
+<li class="pub-step"><span class="pub-num">4</span><div><b>OTP न आए तो रिफ़ंड</b><p class="muted">5 मिनट बाद अगर OTP नहीं आया, तो नंबर कैंसल करके पैसे वापस पा सकते हैं। OTP आने के बाद रिफ़ंड नहीं मिलता।</p></div></li>
+</ol>
+<div class="pub-cta">
+<a class="btn btn-primary" href="/signup">Sign up</a>
+<a class="btn btn-outline" href="/login">Login</a>
+</div>
+</section>`;
+
 app.get('/signup', (req, res) => {
   res.send(authPage(req, 'Sign up', signupForm));
 });
@@ -762,7 +823,10 @@ async function getCountryList(service) {
 
 // ---------- Home (buy page) ----------
 
-app.get('/', needLogin, async (req, res) => {
+app.get('/', async (req, res) => {
+  if (!req.session.userId) {
+    return res.send(page(req, HOME_TITLE, homePublicBody, { desc: HOME_DESC, canonical: SITE_URL + '/' }));
+  }
   const u = db.prepare('SELECT name, balance FROM users WHERE id = ?').get(req.session.userId);
   const wantSvc = String(req.query.service || '');
   const svcRes = await getServiceList();

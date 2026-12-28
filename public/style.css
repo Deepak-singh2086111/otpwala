@@ -856,3 +856,19 @@ body.has-bnav .wa-float{bottom:78px}
 }
 .country-count{font-size:12px}
 .country-empty-actions{display:flex;justify-content:center;margin:10px 0 2px}
+
+/* ---------- Public home page (logged out) ---------- */
+.pub-hero{padding:26px 20px}
+.pub-hero h1{font-size:29px;line-height:1.28;margin:4px 0 10px;letter-spacing:-.01em}
+.pub-lead{color:#cbd5e1;font-size:15.5px;line-height:1.65;margin:0}
+.pub-cta{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+.pub-cta .btn{flex:1 1 170px;margin-top:0}
+.pub-apps{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;padding:0;list-style:none}
+.pub-app{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;border-radius:999px;border:1px solid var(--border);background:var(--field);font-size:14px;font-weight:600;color:var(--text)}
+.pub-app .dot{width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;color:#fff;flex-shrink:0}
+.pub-steps{display:grid;gap:10px;margin:0;padding:0;list-style:none}
+.pub-step{display:flex;gap:12px;align-items:flex-start;padding:12px;border:1px solid var(--border);border-radius:12px;background:var(--field)}
+.pub-step p{margin:2px 0 0}
+.pub-step b{font-size:15px}
+.pub-num{width:28px;height:28px;border-radius:50%;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;background:var(--grad);color:#fff;font-size:13.5px;font-weight:800}
+@media (max-width:380px){.pub-hero h1{font-size:24px}}
