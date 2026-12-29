@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const nodemailer = require('nodemailer');
 const gateway = require('./gateway');
 const { logoFor, badgeFor } = require('./logos');
 
@@ -58,6 +59,7 @@ if (!(process.env.UPI_ID || '').trim()) console.warn('[startup] UPI_ID is not se
 if (!(process.env.UPI_NAME || '').trim()) console.warn('[startup] UPI_NAME is not set. The wallet page will show an empty UPI name.');
 if (!(process.env.SASTASMS_API_KEY || '').trim()) console.warn('[startup] SASTASMS_API_KEY is not set. Buying is off until you set it.');
 if (!(process.env.FAM_API_KEY || '').trim()) console.warn('[startup] FAM_API_KEY is not set. The payment webhook is off until you set it.');
+if (!(process.env.GMAIL_USER || '').trim() || !(process.env.GMAIL_APP_PASSWORD || '').trim()) console.warn('[startup] GMAIL_USER / GMAIL_APP_PASSWORD is not set. Password reset OTP email is off until you set them.');
 
 // A clear message for the one thing the server really needs: its database.
 try {
@@ -198,7 +200,7 @@ ${body}
 ${SITE_FOOTER_AUTH}
 <p class="auth-back"><a href="/">← Back to Homepage</a></p>
 </div>
-${WA_FLOAT}
+${opts.noWaFloat ? '' : WA_FLOAT}
 </body></html>`;
   }
 
@@ -593,6 +595,8 @@ function bottomNavHtml(tab) {
   return `<nav class="bottom-nav" aria-label="Main navigation">${item('services', '/', 'Services')}${item('history', '/orders', 'History')}${item('stats', '/stats', 'Stats')}${item('wallet', '/wallet', 'Wallet')}${item('settings', '/settings', 'Settings')}</nav>`;
 }
 const authPage = (req, title, body) => page(req, title, body, { auth: true });
+// Forgot password pages: same auth layout but without the floating WhatsApp button.
+const forgotAuthPage = (req, title, body) => page(req, title, body, { auth: true, noWaFloat: true });
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Email addresses are sent as hex in data-em and decoded in the browser, so
@@ -1128,7 +1132,10 @@ app.post('/signup', authLimiter, (req, res) => {
 });
 
 app.get('/login', (req, res) => {
-  res.send(authPage(req, 'Log in', loginForm));
+  const form = req.query.reset === '1'
+    ? loginForm.replace('<form', '<p class="ok" role="status">Password changed. Please log in with your new password.</p>\n<form')
+    : loginForm;
+  res.send(authPage(req, 'Log in', form));
 });
 
 app.post('/login', authLimiter, (req, res) => {
@@ -1145,35 +1152,258 @@ app.get('/logout', (req, res) => req.session.destroy(() => res.redirect('/login'
 
 const needLogin = (req, res, next) => req.session.userId ? next() : res.redirect('/login');
 
-// Forgot password: no email service is set up, so the request goes to the admin panel.
+// Forgot password: email OTP flow. User requests an OTP for their email, verifies
+// the 6 digit code, then sets a new password. No WhatsApp redirect on this page.
 const WA_HELP = 'https://wa.me/6285710786092';
+const OTP_TTL_MS = 10 * 60 * 1000;        // OTP valid for 10 minutes
+const OTP_RESEND_MS = 60 * 1000;          // new OTP at most once per 60 seconds
+const OTP_MAX_ATTEMPTS = 5;               // 5 wrong tries invalidate the OTP
+const RESET_GRANT_MS = 15 * 60 * 1000;    // verified OTP can set a new password for 15 minutes
+
+function mailConfigured() {
+  return !!(String(process.env.GMAIL_USER || '').trim() && String(process.env.GMAIL_APP_PASSWORD || '').trim());
+}
+let mailTransport = null;
+function getMailTransport() {
+  if (!mailConfigured()) return null;
+  if (!mailTransport) {
+    mailTransport = nodemailer.createTransport({
+      service: 'gmail',
+      auth: { user: String(process.env.GMAIL_USER).trim(), pass: String(process.env.GMAIL_APP_PASSWORD).trim() }
+    });
+  }
+  return mailTransport;
+}
+
+async function sendPasswordOtpMail(to, otp) {
+  const tx = getMailTransport();
+  if (!tx) return { ok: false, error: 'not_configured' };
+  const from = String(process.env.GMAIL_USER).trim();
+  const text = [
+    'Hello,',
+    '',
+    'Your SastaNumber password reset OTP is: ' + otp,
+    '',
+    'This OTP is valid for 10 minutes. Do not share it with anyone.',
+    '',
+    'If this was not you, ignore this email. Your password will stay the same.',
+    '',
+    'SastaNumber',
+    'https://sastanumber.dpdns.org'
+  ].join('\n');
+  const html = '<div style="font-family:Arial,Helvetica,sans-serif;background:#0b1020;padding:24px;color:#e8edf8">'
+    + '<div style="max-width:480px;margin:0 auto;background:#121a2e;border:1px solid #25314d;border-radius:14px;padding:24px">'
+    + '<p style="margin:0 0 12px;font-size:15px;color:#cbd5e1">Hello,</p>'
+    + '<p style="margin:0 0 10px;font-size:15px;color:#cbd5e1">Your SastaNumber password reset OTP is:</p>'
+    + '<p style="margin:0 0 14px;font-size:32px;letter-spacing:8px;font-weight:800;color:#ffffff;background:#0f1729;border:1px solid #31405f;border-radius:10px;padding:12px 16px;text-align:center">' + otp + '</p>'
+    + '<p style="margin:0 0 10px;font-size:14px;color:#cbd5e1">This OTP is valid for 10 minutes. Do not share it with anyone.</p>'
+    + '<p style="margin:0 0 14px;font-size:14px;color:#94a3b8">If this was not you, ignore this email. Your password will stay the same.</p>'
+    + '<p style="margin:0;font-size:14px;color:#cbd5e1">SastaNumber<br><a href="https://sastanumber.dpdns.org" style="color:#a5b4fc">sastanumber.dpdns.org</a></p>'
+    + '</div></div>';
+  try {
+    const info = await tx.sendMail({ from: 'SastaNumber <' + from + '>', to, subject: 'SastaNumber password reset OTP', text, html });
+    console.log('[forgot-password] OTP email sent to ' + to + ' (id ' + (info && info.messageId ? info.messageId : 'none') + ')');
+    return { ok: true, messageId: info && info.messageId };
+  } catch (e) {
+    console.error('[forgot-password] OTP email failed for ' + to + ': ' + (e && e.message ? e.message : e));
+    return { ok: false, error: 'send_failed' };
+  }
+}
+
+function hashOtp(otp, salt) {
+  return crypto.scryptSync(String(otp), String(salt), 32).toString('hex');
+}
+function makeOtpRecord(otp) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + hashOtp(otp, salt);
+}
+function checkOtpHash(otp, stored) {
+  const parts = String(stored || '').split(':');
+  if (parts.length !== 2) return false;
+  const a = Buffer.from(hashOtp(otp, parts[0]), 'hex');
+  const b = Buffer.from(parts[1], 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function findUserByEmail(mail) {
+  const m = String(mail || '').trim().toLowerCase();
+  if (!m) return null;
+  return db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(m) || null;
+}
+function invalidateUserSessions(userId) {
+  try {
+    const rows = db.prepare('SELECT sid, data FROM sessions').all();
+    const del = db.prepare('DELETE FROM sessions WHERE sid = ?');
+    for (const r of rows) {
+      try { const d = JSON.parse(r.data); if (d && String(d.userId) === String(userId)) del.run(r.sid); } catch (e) {}
+    }
+  } catch (e) {}
+}
+function resetGrant(req) {
+  const uid = Number((req.session && req.session.resetUserId) || 0);
+  const oid = Number((req.session && req.session.resetOtpId) || 0);
+  if (!uid || !oid) return null;
+  const row = db.prepare('SELECT * FROM password_otps WHERE id = ? AND user_id = ?').get(oid, uid);
+  if (!row || !row.verified || row.used) return null;
+  if (!row.verified_at || Date.now() - Number(row.verified_at) > RESET_GRANT_MS) return null;
+  const user = db.prepare('SELECT id, email FROM users WHERE id = ?').get(uid);
+  if (!user) return null;
+  return { row, user };
+}
+
+async function startOtpReset(req, res, rawMail) {
+  const mail = String(rawMail || '').trim().toLowerCase();
+  if (!mail) {
+    return res.send(forgotAuthPage(req, 'Forgot password', `<section class="auth-card">
+<h1 class="auth-title">Forgot password?</h1>
+<p class="err">Please enter your email address.</p>
+<a class="btn btn-outline btn-block" href="/forgot-password">Back</a>
+</section>`));
+  }
+  if (!mailConfigured()) {
+    console.error('[forgot-password] Email service is not configured (GMAIL_USER / GMAIL_APP_PASSWORD missing).');
+    return res.send(forgotAuthPage(req, 'Forgot password', `<section class="auth-card">
+<h1 class="auth-title">Forgot password?</h1>
+<p class="err">Email service is not configured yet. Please contact support on WhatsApp.</p>
+<a class="btn btn-outline btn-block" href="/contact">Contact support</a>
+<a class="btn btn-outline btn-block" href="/login">← Back to login</a>
+</section>`));
+  }
+  req.session.resetEmail = mail;
+  try {
+    const user = findUserByEmail(mail);
+    if (user) {
+      const now = Date.now();
+      const last = db.prepare('SELECT * FROM password_otps WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(user.id);
+      const tooSoon = last && Number(last.used) === 0 && now - Number(last.sent_at || 0) < OTP_RESEND_MS;
+      if (!tooSoon) {
+        const otp = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+        db.prepare('DELETE FROM password_otps WHERE user_id = ?').run(user.id);
+        db.prepare('INSERT INTO password_otps (user_id, email, otp_hash, created_at, expires_at, sent_at) VALUES (?,?,?,?,?,?)')
+          .run(user.id, user.email, makeOtpRecord(otp), now, now + OTP_TTL_MS, now);
+        const sent = await sendPasswordOtpMail(user.email, otp);
+        if (!sent.ok) db.prepare('DELETE FROM password_otps WHERE user_id = ?').run(user.id);
+      }
+    }
+  } catch (e) {
+    console.error('[forgot-password] Request failed: ' + (e && e.message ? e.message : e));
+  }
+  return res.redirect('/forgot-password/verify');
+}
 
 app.get('/forgot-password', (req, res) => {
-  res.send(authPage(req, 'Forgot password', `<section class="auth-card">
+  res.send(forgotAuthPage(req, 'Forgot password', `<section class="auth-card">
 <h1 class="auth-title">Forgot password?</h1>
-<p class="auth-sub">Enter your signup email. Admin will reset your password.</p>
+<p class="auth-sub">Enter your account email. We will send a 6 digit OTP to that email.</p>
 <form method="post" action="/forgot-password" class="form">
 ${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
-<button class="btn btn-primary btn-block">Send reset request</button>
+<button class="btn btn-primary btn-block">Send OTP</button>
 </form>
 <p class="alt"><a href="/login">← Back to login</a></p>
 </section>`));
 });
 
 app.post('/forgot-password', (req, res) => {
-  const mail = String(req.body.email || '').trim().toLowerCase();
-  const user = mail ? db.prepare('SELECT id FROM users WHERE email = ?').get(mail) : null;
-  if (user) {
-    const open = db.prepare("SELECT id FROM password_resets WHERE user_id = ? AND status = 'pending'").get(user.id);
-    if (!open) db.prepare('INSERT INTO password_resets (user_id, email) VALUES (?,?)').run(user.id, mail);
-  }
-  res.send(authPage(req, 'Forgot password', `<section class="auth-card">
-<h1 class="auth-title">Request sent</h1>
-<p class="ok">Admin will reset your password. Please talk to customer care on WhatsApp.</p>
-<p class="muted">After admin sets your new password, log in with that new password. Your old password will not work.</p>
-<a class="btn btn-primary btn-block" href="${WA_HELP}" target="_blank" rel="noopener">Chat on WhatsApp</a>
-<a class="btn btn-outline btn-block" href="/login">← Back to login</a>
+  startOtpReset(req, res, req.body.email);
+});
+
+app.get('/forgot-password/verify', (req, res) => {
+  if (!req.session.resetEmail) return res.redirect('/forgot-password');
+  res.send(forgotAuthPage(req, 'Verify OTP', `<section class="auth-card">
+<h1 class="auth-title">Verify OTP</h1>
+<p class="auth-sub">If this email is registered, an OTP has been sent. Enter the 6 digit OTP from your email.</p>
+<form method="post" action="/forgot-password/verify" class="form">
+${field('6 digit OTP', ICON_LOCK, '<input name="otp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="123456" autocomplete="one-time-code" required>')}
+<button class="btn btn-primary btn-block">Verify OTP</button>
+</form>
+<form method="post" action="/forgot-password/resend" class="form">
+<button class="btn btn-outline btn-block">Send OTP again</button>
+</form>
+<p class="muted" style="font-size:12.5px;margin:0">The OTP is valid for 10 minutes. You can request a new OTP after 60 seconds.</p>
+<p class="alt"><a href="/forgot-password">Use a different email</a> · <a href="/login">Back to login</a></p>
 </section>`));
+});
+
+app.post('/forgot-password/resend', (req, res) => {
+  const mail = req.session.resetEmail;
+  if (!mail) return res.redirect('/forgot-password');
+  startOtpReset(req, res, mail);
+});
+
+app.post('/forgot-password/verify', (req, res) => {
+  const mail = req.session.resetEmail;
+  if (!mail) return res.redirect('/forgot-password');
+  const fail = msg => res.send(forgotAuthPage(req, 'Verify OTP', `<section class="auth-card">
+<h1 class="auth-title">Verify OTP</h1>
+<p class="err">${esc(msg)}</p>
+<a class="btn btn-outline btn-block" href="/forgot-password/verify">Try again</a>
+<a class="btn btn-outline btn-block" href="/forgot-password">Request a new OTP</a>
+</section>`));
+  const otp = String(req.body.otp || '').trim();
+  if (!/^\d{6}$/.test(otp)) return fail('Enter the 6 digit OTP.');
+  const user = findUserByEmail(mail);
+  if (!user) return fail('Invalid or expired OTP. Please request a new OTP.');
+  const row = db.prepare('SELECT * FROM password_otps WHERE user_id = ? ORDER BY id DESC LIMIT 1').get(user.id);
+  if (!row || row.used || row.verified) return fail('Invalid or expired OTP. Please request a new OTP.');
+  const now = Date.now();
+  if (Number(row.expires_at) < now) {
+    db.prepare('UPDATE password_otps SET used = 1 WHERE id = ?').run(row.id);
+    return fail('This OTP has expired. Please request a new OTP.');
+  }
+  if (Number(row.attempts) >= OTP_MAX_ATTEMPTS) {
+    db.prepare('UPDATE password_otps SET used = 1 WHERE id = ?').run(row.id);
+    return fail('Too many wrong attempts. Please request a new OTP.');
+  }
+  if (!checkOtpHash(otp, row.otp_hash)) {
+    const attempts = Number(row.attempts) + 1;
+    if (attempts >= OTP_MAX_ATTEMPTS) {
+      db.prepare('UPDATE password_otps SET attempts = ?, used = 1 WHERE id = ?').run(attempts, row.id);
+      return fail('Too many wrong attempts. Please request a new OTP.');
+    }
+    db.prepare('UPDATE password_otps SET attempts = ? WHERE id = ?').run(attempts, row.id);
+    const left = OTP_MAX_ATTEMPTS - attempts;
+    return fail('Wrong OTP. ' + left + ' attempt' + (left === 1 ? '' : 's') + ' left.');
+  }
+  db.prepare('UPDATE password_otps SET verified = 1, verified_at = ? WHERE id = ?').run(now, row.id);
+  req.session.resetUserId = user.id;
+  req.session.resetOtpId = row.id;
+  res.redirect('/forgot-password/reset');
+});
+
+app.get('/forgot-password/reset', (req, res) => {
+  const g = resetGrant(req);
+  if (!g) return res.redirect('/forgot-password');
+  res.send(forgotAuthPage(req, 'Reset password', `<section class="auth-card">
+<h1 class="auth-title">Set a new password</h1>
+<p class="auth-sub">Your OTP is verified. Choose a new password of at least 8 characters.</p>
+<form method="post" action="/forgot-password/reset" class="form">
+${field('New password', ICON_LOCK, '<input name="password" type="password" placeholder="New password (8+ characters)" autocomplete="new-password" minlength="8" required>')}
+${field('Confirm new password', ICON_LOCK, '<input name="password2" type="password" placeholder="Type new password again" autocomplete="new-password" minlength="8" required>')}
+<button class="btn btn-primary btn-block">Update password</button>
+</form>
+</section>`));
+});
+
+app.post('/forgot-password/reset', (req, res) => {
+  const g = resetGrant(req);
+  if (!g) return res.redirect('/forgot-password');
+  const pw = String(req.body.password || '');
+  const pw2 = String(req.body.password2 || '');
+  const fail = msg => res.send(forgotAuthPage(req, 'Reset password', `<section class="auth-card">
+<h1 class="auth-title">Set a new password</h1>
+<p class="err">${esc(msg)}</p>
+<form method="post" action="/forgot-password/reset" class="form">
+${field('New password', ICON_LOCK, '<input name="password" type="password" placeholder="New password (8+ characters)" autocomplete="new-password" minlength="8" required>')}
+${field('Confirm new password', ICON_LOCK, '<input name="password2" type="password" placeholder="Type new password again" autocomplete="new-password" minlength="8" required>')}
+<button class="btn btn-primary btn-block">Update password</button>
+</form>
+</section>`));
+  if (pw.length < 8) return fail('Password must be at least 8 characters.');
+  if (pw !== pw2) return fail('The two passwords do not match.');
+  const hash = bcrypt.hashSync(pw, 12);
+  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, g.user.id);
+  db.prepare('DELETE FROM password_otps WHERE user_id = ?').run(g.user.id);
+  invalidateUserSessions(g.user.id);
+  req.session.destroy(() => res.redirect('/login?reset=1'));
 });
 
 // ---------- Prices, buying, OTP, refunds ----------

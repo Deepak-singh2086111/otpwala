@@ -99,6 +99,22 @@ CREATE TABLE IF NOT EXISTS password_resets (
   done_at TEXT
 );
 
+-- Password reset OTPs. Only a salted hash of the OTP is stored, never the plain code.
+CREATE TABLE IF NOT EXISTS password_otps (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  email TEXT NOT NULL,
+  otp_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  verified INTEGER NOT NULL DEFAULT 0,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  sent_at INTEGER NOT NULL,
+  verified_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_password_otps_user ON password_otps (user_id, id);
+
 INSERT OR IGNORE INTO settings (key, value) VALUES ('default_commission_percent', '150');
 
 -- Auto UPI recharge sessions (FamApp gateway style). One row per FAM_XXXXXXXX session.
