@@ -145,11 +145,20 @@ const WA_FLOAT = `<a class="wa-float" href="https://wa.me/6285710786092" target=
 const TERMS_DISCLAIMER = 'ज़रूरी सूचना: सस्ता नंबर के वर्चुअल नंबर सिर्फ़ वैध इस्तेमाल के लिए हैं, जैसे अपनी निजी जानकारी बचाना, ऐप की टेस्टिंग और सामान्य सेवाओं में साइन अप करना। इन नंबरों का इस्तेमाल धोखाधड़ी, ठगी, किसी को परेशान करने या किसी भी गैरकानूनी काम के लिए करना सख़्त मना है। ऐसा पाए जाने पर खाता बिना सूचना बंद कर दिया जाएगा और वॉलेट की रकम वापस नहीं होगी। नंबर पर आने वाले संदेशों और उनके इस्तेमाल की ज़िम्मेदारी पूरी तरह उपयोगकर्ता की है।';
 const TERMS_REFUND = 'रिफ़ंड नियम: नंबर लेने के बाद पाँच मिनट तक कैंसल नहीं हो सकता। पाँच मिनट के बाद अगर ओटीपी नहीं आया, तभी कैंसल करके रकम वापस मिलेगी। ओटीपी आ जाने के बाद कोई रिफ़ंड नहीं मिलेगा। नंबर बीस मिनट तक चालू रहता है।';
 const TERMS_CHECK_LINE = 'I Agree With Term &amp; Conditions';
+const POLICY_LINKS = `<a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a><a href="/privacy" target="_blank" rel="noopener">Privacy Policy</a><a href="/refund" target="_blank" rel="noopener">Refund Policy</a><a href="/contact" target="_blank" rel="noopener">Contact</a>`;
 const SITE_FOOTER = `<footer class="site-footer">
 <div class="site-footer-in">
 <p>${TERMS_DISCLAIMER}</p>
 <p>${TERMS_REFUND}</p>
 <p class="site-footer-links"><a href="/terms">नियम और शर्तें</a></p>
+</div>
+</footer>`;
+// Footer for the login, signup and other logged-out account pages: old notice text plus policy links.
+const SITE_FOOTER_AUTH = `<footer class="site-footer">
+<div class="site-footer-in">
+<p>${TERMS_DISCLAIMER}</p>
+<p>${TERMS_REFUND}</p>
+<p class="site-footer-links">${POLICY_LINKS}</p>
 </div>
 </footer>`;
 // English footer for the logged-out public landing page only.
@@ -159,7 +168,7 @@ const SITE_FOOTER_EN = `<footer class="site-footer">
 <div class="site-footer-in">
 <p>${TERMS_DISCLAIMER_EN}</p>
 <p>${TERMS_REFUND_EN}</p>
-<p class="site-footer-links"><a href="/terms">Terms and Conditions</a></p>
+<p class="site-footer-links">${POLICY_LINKS}</p>
 </div>
 </footer>`;
 
@@ -186,7 +195,7 @@ ${opts.canonical ? `<link rel="canonical" href="${esc(opts.canonical)}">` : ''}`
 <a href="/" class="auth-logo" aria-label="SastaNumber home"><img class="auth-logo-img" src="/logo.svg" alt="SastaNumber" width="192" height="80"></a>
 ${body}
 </div>
-${SITE_FOOTER}
+${SITE_FOOTER_AUTH}
 <p class="auth-back"><a href="/">← Back to Homepage</a></p>
 </div>
 ${WA_FLOAT}
@@ -921,12 +930,165 @@ app.get('/signup', (req, res) => {
   res.send(authPage(req, 'Sign up', signupForm));
 });
 
-app.get('/terms', (req, res) => {
-  res.send(page(req, 'SastaNumber - Terms and Conditions', `<section class="card terms-card">
-<h1 class="auth-title">नियम और शर्तें</h1>
-<p>${TERMS_DISCLAIMER}</p>
-<p>${TERMS_REFUND}</p>
-</section>`));
+// ---------- Public policy pages: Terms, Privacy, Refund, Contact ----------
+const WA_LINK = 'https://wa.me/6285710786092';
+const WA_NUMBER = '+62 857 1078 6092';
+const waLink = () => `<a href="${WA_LINK}" target="_blank" rel="noopener">${WA_NUMBER}</a>`;
+
+const termsBody = `<section class="card policy-card">
+<p class="policy-back"><a href="/">← Back to home</a></p>
+<h1 class="auth-title">Terms and Conditions</h1>
+<p>These Terms and Conditions apply when you use SastaNumber at sastanumber.dpdns.org. By creating an account or using the service, you agree to these terms.</p>
+
+<h2>About the service</h2>
+<p>SastaNumber is an OTP and virtual number website. You can buy temporary virtual numbers to receive OTP for WhatsApp, Telegram, Google and other apps.</p>
+
+<h2>Account rules</h2>
+<ul>
+<li>You can keep one account per person.</li>
+<li>Give correct details, such as your name and email, when you create an account.</li>
+<li>Keep your password safe. Do not share it with anyone.</li>
+</ul>
+
+<h2>Legal use only</h2>
+<p>Virtual numbers from SastaNumber are only for valid use, such as protecting your personal information, testing apps and signing up for normal services. You must not use these numbers for fraud, cheating, harassing anyone or any illegal work. If misuse is found, your account can be blocked without notice and the wallet money will not be returned. You are fully responsible for the messages that arrive on the number and for their use.</p>
+
+<h2>Pricing and wallet</h2>
+<ul>
+<li>All prices on SastaNumber are shown in INR (Indian Rupees).</li>
+<li>You buy a number from your wallet balance.</li>
+<li>You can add money to your wallet with a UPI deposit.</li>
+</ul>
+
+<h2>OTP delivery and number validity</h2>
+<ul>
+<li>OTP delivery depends on the app you choose. We cannot guarantee that the OTP will arrive.</li>
+<li>A virtual number is temporary. It expires about 20 minutes after you buy it.</li>
+</ul>
+
+<h2>Refund rule</h2>
+<ul>
+<li>You cannot cancel a number in the first 5 minutes after taking it.</li>
+<li>After 5 minutes, you can cancel the number and get a refund only if no OTP has arrived.</li>
+<li>There is no refund after the OTP arrives.</li>
+<li>The refund amount goes back to your site wallet.</li>
+<li>You are responsible for any messages that arrive on the number.</li>
+</ul>
+
+<h2>Deposit rule</h2>
+<ul>
+<li>A manual UPI payment needs the payment screenshot and the UTR number.</li>
+<li>Admin checks the payment and approves it.</li>
+<li>After approval, the money is added to your wallet within 12 hours.</li>
+</ul>
+
+<h2>Changes to these terms</h2>
+<p>SastaNumber may change these terms at any time. The new terms apply from the time they are posted on this page. If you continue to use the service after a change, you accept the new terms.</p>
+
+<h2>Contact</h2>
+<p>For support, contact customer care on WhatsApp at ${waLink()}.</p>
+</section>`;
+
+const privacyBody = `<section class="card policy-card">
+<p class="policy-back"><a href="/">← Back to home</a></p>
+<h1 class="auth-title">Privacy Policy</h1>
+<p>This Privacy Policy explains what data SastaNumber at sastanumber.dpdns.org collects, how we use it and how we keep it safe. By using the service, you accept this policy.</p>
+
+<h2>Data we collect</h2>
+<ul>
+<li>Name and email address when you create an account.</li>
+<li>Phone number, if you give it to us.</li>
+<li>Wallet balance and order history, including numbers you buy and orders you cancel.</li>
+<li>Payment screenshot and UTR number for manual UPI deposits.</li>
+<li>Cookies and session data that keep you logged in.</li>
+</ul>
+
+<h2>How we use your data</h2>
+<ul>
+<li>To create and run your account and provide the service.</li>
+<li>To process your orders and deposits.</li>
+<li>To give customer support.</li>
+<li>To find and stop misuse of the service.</li>
+</ul>
+
+<h2>Password safety</h2>
+<p>Passwords are stored securely in hashed form. A hash is a one-way scrambled form of your password, so your password cannot be read from the site database. We do not store your password as plain text.</p>
+
+<h2>Payment proof</h2>
+<p>Your payment screenshot and UTR are used only to check and approve your deposit. Only the admin can see them.</p>
+
+<h2>Data sharing</h2>
+<p>We do not sell your data to third parties.</p>
+
+<h2>Data deletion and questions</h2>
+<p>You can ask us to delete your account data or ask any question about your data on WhatsApp at ${waLink()}.</p>
+</section>`;
+
+const refundBody = `<section class="card policy-card">
+<p class="policy-back"><a href="/">← Back to home</a></p>
+<h1 class="auth-title">Refund Policy</h1>
+<p>This Refund Policy explains when you can get a refund for a virtual number bought on SastaNumber at sastanumber.dpdns.org. It is part of our Terms and Conditions.</p>
+
+<h2>Order statuses</h2>
+<ul>
+<li><b>Waiting</b>: the number is active and you are waiting for the OTP.</li>
+<li><b>Done</b>: the OTP has arrived.</li>
+<li><b>Cancelled</b>: the order was cancelled.</li>
+<li><b>Expired</b>: the number expired after its active time. A number stays active for about 20 minutes.</li>
+</ul>
+
+<h2>Refund rules</h2>
+<ul>
+<li>You cannot cancel a number in the first 5 minutes after taking it.</li>
+<li>After 5 minutes, you can cancel the number and get a refund only if no OTP has arrived.</li>
+<li>There is no refund after the OTP arrives.</li>
+<li>If you bought a wrong number by mistake, there is no refund once the OTP arrives.</li>
+<li>Refunds go back to your SastaNumber wallet balance.</li>
+<li>Wallet deposits are not refundable as cash.</li>
+</ul>
+
+<h2>How to cancel and get a refund</h2>
+<ol>
+<li>Open the order from your Order History.</li>
+<li>Wait until 5 minutes have passed after you bought the number. The Cancel and Refund button unlocks after 5 minutes.</li>
+<li>If no OTP has arrived, tap Cancel and Refund.</li>
+<li>The amount you paid is added back to your wallet balance.</li>
+</ol>
+
+<h2>Support</h2>
+<p>If you need help with a refund, contact customer care on WhatsApp at ${waLink()}. Include your order ID.</p>
+</section>`;
+
+const contactBody = `<section class="card policy-card">
+<p class="policy-back"><a href="/">← Back to home</a></p>
+<h1 class="auth-title">Contact Us</h1>
+<p>Do you need help with a number, an OTP or a deposit? Contact SastaNumber customer care on WhatsApp.</p>
+
+<h2>Customer care on WhatsApp</h2>
+<p>WhatsApp number: ${waLink()}</p>
+<p><a class="btn btn-primary" href="${WA_LINK}" target="_blank" rel="noopener">Chat on WhatsApp</a></p>
+
+<h2>What to include when you contact us</h2>
+<ul>
+<li>Your order ID for any question about a number or OTP.</li>
+<li>Your UTR number for a UPI deposit.</li>
+</ul>
+
+<h2>Response</h2>
+<p>We reply on WhatsApp as soon as possible.</p>
+</section>`;
+
+app.get(['/terms', '/terms-and-conditions'], (req, res) => {
+  res.send(page(req, 'SastaNumber - Terms and Conditions', termsBody, { footerEn: true }));
+});
+app.get(['/privacy', '/privacy-policy'], (req, res) => {
+  res.send(page(req, 'SastaNumber - Privacy Policy', privacyBody, { footerEn: true }));
+});
+app.get(['/refund', '/refund-policy'], (req, res) => {
+  res.send(page(req, 'SastaNumber - Refund Policy', refundBody, { footerEn: true }));
+});
+app.get('/contact', (req, res) => {
+  res.send(page(req, 'SastaNumber - Contact Us', contactBody, { footerEn: true }));
 });
 
 app.post('/signup', authLimiter, (req, res) => {
