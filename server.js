@@ -238,8 +238,308 @@ ${SITE_FOOTER}
 ${bottomNav}
 ${WA_FLOAT}
 ${s.userId ? TOPBAR_JS : ''}
+${opts.tab ? SECTION_ROUTER_JS : ''}
 </body></html>`;
 };
+
+// Instant bottom-nav section switching for the signed-in pages.
+// Each section is fetched once, kept in memory and shown without a full page
+// load. Returning to a section shows the cached content at once and refreshes
+// the data quietly in the background.
+const SECTION_ROUTER_JS = `<script>
+(function(){
+  var ROUTES = { '/': 'services', '/orders': 'history', '/stats': 'stats', '/wallet': 'wallet', '/settings': 'settings' };
+  var main = document.querySelector('main.wrap');
+  var nav = document.querySelector('.bottom-nav');
+  if (!main || !nav) return;
+  function norm(p){
+    p = String(p || '/');
+    if (p === '/history' || p === '/orders/') p = '/orders';
+    if (p.length > 1 && p.charAt(p.length - 1) === '/') p = p.slice(0, -1);
+    return p;
+  }
+  var current = norm(location.pathname);
+  if (!ROUTES[current]) return;
+  var cache = {};      // route -> { node, clean, html, title, native }
+  var scrolling = {};  // route -> last scroll position
+  var navSeq = 0;
+
+  function closeMenu(){
+    var menu = document.getElementById('acct-menu');
+    if (menu && !menu.hidden) {
+      menu.hidden = true;
+      var b = document.getElementById('acct-btn');
+      if (b) b.setAttribute('aria-expanded', 'false');
+    }
+  }
+  function setActive(route){
+    var items = nav.querySelectorAll('.bn-item');
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      var on = norm(it.getAttribute('href')) === route;
+      if (on) { it.classList.add('is-active'); it.setAttribute('aria-current', 'page'); }
+      else { it.classList.remove('is-active'); it.removeAttribute('aria-current'); }
+    }
+  }
+  function updateTopBalance(txt){
+    var el = document.querySelector('.top-wallet-val');
+    if (el && txt && el.textContent !== txt) el.textContent = txt;
+  }
+
+  // Run the inline scripts of a section once. Document/window listeners and
+  // timers created by these scripts are recorded so a refresh can remove them
+  // before the section is rebuilt.
+  function buildNode(route, html, title){
+    var node = document.createElement('div');
+    node.className = 'sec-node';
+    node.setAttribute('data-route', route);
+    node.hidden = true;
+    node.innerHTML = html;
+    main.appendChild(node);
+    var tracked = [];
+    var origDocAdd = document.addEventListener, origWinAdd = window.addEventListener;
+    var origSetInterval = window.setInterval, origSetTimeout = window.setTimeout;
+    try {
+      document.addEventListener = function(t, fn, o){ if (fn) tracked.push({ kind: 'doc', t: t, fn: fn, o: o }); return origDocAdd.call(document, t, fn, o); };
+      window.addEventListener = function(t, fn, o){ if (fn) tracked.push({ kind: 'win', t: t, fn: fn, o: o }); return origWinAdd.call(window, t, fn, o); };
+      window.setInterval = function(){ var id = origSetInterval.apply(window, arguments); tracked.push({ kind: 'int', id: id }); return id; };
+      window.setTimeout = function(){ var id = origSetTimeout.apply(window, arguments); tracked.push({ kind: 'to', id: id }); return id; };
+      var scripts = Array.prototype.slice.call(node.querySelectorAll('script'));
+      for (var i = 0; i < scripts.length; i++) {
+        var old = scripts[i];
+        var s = document.createElement('script');
+        if (old.src) s.src = old.src; else s.textContent = old.textContent;
+        old.parentNode.replaceChild(s, old);
+      }
+    } catch (e) {
+    } finally {
+      document.addEventListener = origDocAdd;
+      window.addEventListener = origWinAdd;
+      window.setInterval = origSetInterval;
+      window.setTimeout = origSetTimeout;
+    }
+    function clean(){
+      for (var j = 0; j < tracked.length; j++) {
+        var x = tracked[j];
+        try {
+          if (x.kind === 'doc') document.removeEventListener(x.t, x.fn, x.o);
+          else if (x.kind === 'win') window.removeEventListener(x.t, x.fn, x.o);
+          else if (x.kind === 'int') clearInterval(x.id);
+          else if (x.kind === 'to') clearTimeout(x.id);
+        } catch (e) {}
+      }
+      tracked = [];
+    }
+    return { node: node, clean: clean, html: html, title: title || '', native: false };
+  }
+
+  function getHtml(route){
+    return fetch(route, { credentials: 'same-origin', headers: { 'Accept': 'text/html' }, cache: 'no-store' })
+      .then(function(r){
+        if (!r.ok || r.redirected) return null;
+        return r.text().then(function(html){
+          var doc = new DOMParser().parseFromString(html, 'text/html');
+          var m = doc.querySelector('main.wrap');
+          var nv = doc.querySelector('.bottom-nav');
+          if (!m || !nv) return null;
+          var t = doc.querySelector('title');
+          var bal = doc.querySelector('.top-wallet-val');
+          if (bal) updateTopBalance(bal.textContent);
+          return { html: m.innerHTML, title: t ? t.textContent : '' };
+        });
+      })
+      .catch(function(){ return null; });
+  }
+
+  function show(route, push, href, restore){
+    var entry = cache[route];
+    if (!entry || !entry.node) return false;
+    for (var r in cache) {
+      if (cache[r] && cache[r].node) cache[r].node.hidden = (r !== route);
+    }
+    current = route;
+    if (push) { try { history.pushState({ sec: route }, '', href || route); } catch (e) {} }
+    setActive(route);
+    document.title = entry.title || document.title;
+    window.scrollTo(0, restore ? (scrolling[route] || 0) : 0);
+    return true;
+  }
+
+  function canRebuildOrders(node){
+    var q = node.querySelector('#hist-q'), f = node.querySelector('#hist-from'), t = node.querySelector('#hist-to'), s = node.querySelector('#hist-sort');
+    if ((q && q.value) || (f && f.value) || (t && t.value) || (s && s.value && s.value !== 'new')) return false;
+    var chip = node.querySelector('.hist-chip.is-active');
+    if (chip && chip.getAttribute('data-status') !== 'all') return false;
+    var ae = document.activeElement;
+    if (ae && node.contains(ae)) return false;
+    return true;
+  }
+  function rebuildNode(route, data){
+    var old = cache[route];
+    if (!old || !old.node) return;
+    if (old.clean) old.clean();
+    var wasHidden = old.node.hidden;
+    // Remove the old node first so its element ids cannot clash with the new one.
+    if (old.node.parentNode) old.node.parentNode.removeChild(old.node);
+    var built = buildNode(route, data.html, data.title);
+    built.node.hidden = wasHidden;
+    cache[route] = built;
+    if (route === current) document.title = built.title || document.title;
+  }
+  function canUpdateWallet(node){
+    var panel = node.querySelector('#rc-panel');
+    if (panel && !panel.hidden) return false;
+    var form = node.querySelector('#deposit-form');
+    if (form) {
+      var ins = form.querySelectorAll('input');
+      for (var i = 0; i < ins.length; i++) {
+        var el = ins[i];
+        if (el.type === 'file') { if (el.files && el.files.length) return false; }
+        else if (el.value) return false;
+      }
+    }
+    var ae = document.activeElement;
+    if (ae && node.contains(ae)) return false;
+    return true;
+  }
+  function applyWalletUpdate(node, freshHtml){
+    var tmp = document.createElement('div');
+    tmp.innerHTML = freshHtml;
+    var sels = ['#wallet-bal', '.wallet-bal-line', '#deposit-history', '#recharge-history', '#pending-history', '#spend-history', '#adjustment-history'];
+    for (var i = 0; i < sels.length; i++) {
+      var a = node.querySelector(sels[i]), b = tmp.querySelector(sels[i]);
+      if (a && b) a.outerHTML = b.outerHTML;
+    }
+  }
+  function canUpdateSettings(node){
+    var ins = node.querySelectorAll('input');
+    for (var i = 0; i < ins.length; i++) { if (ins[i].value) return false; }
+    var ae = document.activeElement;
+    if (ae && node.contains(ae)) return false;
+    return true;
+  }
+
+  function refresh(route){
+    if (route === '/') return;            // home keeps its live app/country state
+    var entry = cache[route];
+    if (!entry || !entry.node) return;
+    getHtml(route).then(function(data){
+      if (!data || current !== route) return;
+      var cur = cache[route];
+      if (!cur || !cur.node) return;
+      if (data.html === cur.html) { cur.title = data.title || cur.title; return; }
+      if (route === '/orders') {
+        if (!cur.clean) return;           // page loaded directly: keep its handlers
+        if (!canRebuildOrders(cur.node)) return;
+        rebuildNode(route, data);
+        return;
+      }
+      if (route === '/wallet') {
+        if (!canUpdateWallet(cur.node)) return;
+        applyWalletUpdate(cur.node, data.html);
+        cur.html = data.html; cur.title = data.title || cur.title;
+        return;
+      }
+      if (route === '/settings' && !canUpdateSettings(cur.node)) return;
+      // /stats and /settings have no page scripts of their own
+      cur.node.innerHTML = data.html;
+      cur.html = data.html;
+      cur.title = data.title || cur.title;
+      if (route === current) document.title = cur.title;
+    });
+  }
+
+  function navigate(route, href, push, restore){
+    closeMenu();
+    if (route === current) {
+      window.scrollTo(0, 0);
+      refresh(route);
+      return;
+    }
+    var entry = cache[route];
+    if (entry && entry.node) {
+      scrolling[current] = window.scrollY || 0;
+      show(route, push, href, restore);
+      refresh(route);
+      return;
+    }
+    var seq = ++navSeq;
+    scrolling[current] = window.scrollY || 0;
+    getHtml(route).then(function(data){
+      if (seq !== navSeq) return;
+      if (!data) { window.location.href = href || route; return; }
+      if (!cache[route]) cache[route] = buildNode(route, data.html, data.title);
+      show(route, push, href, restore);
+    });
+  }
+
+  // Wrap the server-rendered page as the first cached section.
+  var first = document.createElement('div');
+  first.className = 'sec-node';
+  first.setAttribute('data-route', current);
+  while (main.firstChild) first.appendChild(main.firstChild);
+  main.appendChild(first);
+  cache[current] = { node: first, clean: null, html: first.innerHTML, title: document.title, native: true };
+  try { history.replaceState({ sec: current }, '', location.href); } catch (e) {}
+  setActive(current);
+
+  document.addEventListener('click', function(e){
+    if (e.defaultPrevented || (e.button !== undefined && e.button !== 0) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!a) return;
+    if (a.target && a.target !== '_self') return;
+    if (a.hasAttribute('download')) return;
+    var href = a.getAttribute('href');
+    if (!href || href.charAt(0) === '#' || href.indexOf('javascript:') === 0) return;
+    var url;
+    try { url = new URL(a.href, location.href); } catch (err) { return; }
+    if (url.origin !== location.origin) return;
+    if (url.search || url.hash) return;
+    var route = norm(url.pathname);
+    if (!ROUTES[route]) return;
+    e.preventDefault();
+    navigate(route, route, true, true);
+  }, true);
+
+  window.addEventListener('popstate', function(){
+    if (location.search) { location.reload(); return; }
+    var route = norm(location.pathname);
+    if (!ROUTES[route]) return;
+    if (route === current) return;
+    var entry = cache[route];
+    if (entry && entry.node) {
+      scrolling[current] = window.scrollY || 0;
+      show(route, false, null, true);
+      refresh(route);
+    } else {
+      navigate(route, route, false, true);
+    }
+  });
+
+  // Quietly load the other sections once, after the first page is ready.
+  var routes = ['/', '/orders', '/stats', '/wallet', '/settings'];
+  var prefetchTimer = null;
+  function prefetch(){
+    var i = 0;
+    function next(){
+      if (i >= routes.length) return;
+      var r = routes[i++];
+      if (r === current || cache[r]) { next(); return; }
+      getHtml(r).then(function(data){
+        if (data && !cache[r]) cache[r] = buildNode(r, data.html, data.title);
+        next();
+      }, next);
+    }
+    next();
+  }
+  function startPrefetch(){
+    if (prefetchTimer) return;
+    prefetchTimer = setTimeout(prefetch, 200);
+  }
+  if (document.readyState === 'complete') startPrefetch();
+  else window.addEventListener('load', startPrefetch);
+})();
+</script>`;
 
 const TOPBAR_JS = `<script>
 (function(){
