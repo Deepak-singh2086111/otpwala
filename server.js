@@ -144,7 +144,7 @@ const WA_FLOAT = `<a class="wa-float" href="https://wa.me/6285710786092" target=
 // Terms and disclaimer text. Shown on the signup form and on /terms, and in the footer of every page.
 const TERMS_DISCLAIMER = 'ज़रूरी सूचना: सस्ता नंबर के वर्चुअल नंबर सिर्फ़ वैध इस्तेमाल के लिए हैं, जैसे अपनी निजी जानकारी बचाना, ऐप की टेस्टिंग और सामान्य सेवाओं में साइन अप करना। इन नंबरों का इस्तेमाल धोखाधड़ी, ठगी, किसी को परेशान करने या किसी भी गैरकानूनी काम के लिए करना सख़्त मना है। ऐसा पाए जाने पर खाता बिना सूचना बंद कर दिया जाएगा और वॉलेट की रकम वापस नहीं होगी। नंबर पर आने वाले संदेशों और उनके इस्तेमाल की ज़िम्मेदारी पूरी तरह उपयोगकर्ता की है।';
 const TERMS_REFUND = 'रिफ़ंड नियम: नंबर लेने के बाद पाँच मिनट तक कैंसल नहीं हो सकता। पाँच मिनट के बाद अगर ओटीपी नहीं आया, तभी कैंसल करके रकम वापस मिलेगी। ओटीपी आ जाने के बाद कोई रिफ़ंड नहीं मिलेगा। नंबर बीस मिनट तक चालू रहता है।';
-const TERMS_CHECK_LINE = 'मैं नियम और शर्तें मानता हूँ और वर्चुअल नंबर का इस्तेमाल सिर्फ़ वैध काम के लिए करूँगा।';
+const TERMS_CHECK_LINE = 'I Agree With Term &amp; Conditions';
 const SITE_FOOTER = `<footer class="site-footer">
 <div class="site-footer-in">
 <p>${TERMS_DISCLAIMER}</p>
@@ -822,7 +822,7 @@ ${field('Full Name', ICON_USER, '<input name="name" placeholder="Your full name"
 ${field('Email Address', ICON_MAIL, '<input name="email" type="email" placeholder="you@example.com" autocomplete="email" required>')}
 ${field('Password', ICON_LOCK, '<input name="password" type="password" placeholder="Password (8+ characters)" autocomplete="new-password" required minlength="8">')}
 ${field('Confirm Password', ICON_LOCK, '<input name="password2" type="password" placeholder="Type password again" autocomplete="new-password" required minlength="8">')}
-<label class="terms-check"><input type="checkbox" name="terms" id="terms-check" value="1" required><span>${TERMS_CHECK_LINE} <a href="/terms" target="_blank" rel="noopener" onclick="event.stopPropagation()">नियम और शर्तें</a></span></label>
+<label class="terms-check"><input type="checkbox" name="terms" id="terms-check" value="1" required><span><a href="/terms" target="_blank" rel="noopener" onclick="event.stopPropagation()">${TERMS_CHECK_LINE}</a></span></label>
 <button class="btn btn-primary btn-block" id="signup-btn" disabled>Create account</button>
 </form>
 <script>
