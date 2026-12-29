@@ -837,8 +837,8 @@ body.has-bnav .wa-float{bottom:78px}
 .set-card h2{margin:0 0 10px;font-size:16px}
 .set-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:13.5px;flex-wrap:wrap}
 .set-row:last-child{border-bottom:0;padding-bottom:0}
-.set-row span{color:var(--muted);font-weight:600}
-.set-row b{font-weight:700;overflow-wrap:anywhere;text-align:right}
+.set-row span{color:var(--muted);font-weight:600;flex:0 0 auto}
+.set-row b{font-weight:700;white-space:normal;overflow-wrap:anywhere;word-break:break-word;text-align:right;flex:1 1 auto;min-width:0;max-width:100%}
 .set-hint{font-size:12.5px;margin:0 0 8px}
 .set-pw-form{gap:8px}
 .set-pw-form .input{min-height:44px;font-size:15px}

@@ -212,7 +212,7 @@ ${WA_FLOAT}
     const row = db.prepare('SELECT name, email, balance FROM users WHERE id = ?').get(s.userId);
     if (row) {
       const initial = (String(row.name || '').trim().charAt(0) || 'U').toUpperCase();
-      actions += `<div class="top-acct"><a href="/wallet" class="top-wallet" title="Wallet balance: add money"><span class="top-wallet-val">₹${Number(row.balance || 0).toFixed(2)}</span><span class="top-plus" aria-hidden="true">+</span></a><button type="button" class="avatar-btn" id="acct-btn" aria-label="Account menu" aria-expanded="false">${esc(initial)}</button><div class="acct-menu" id="acct-menu" hidden><div class="acct-head"><b>${esc(row.name || 'User')}</b><span>${esc(row.email || '')}</span></div><a href="/wallet">Wallet</a><a href="/orders">Order History</a><a href="/stats">Stats</a><a href="/settings">Settings</a><a href="/logout" class="acct-out">Log out</a></div></div>`;
+      actions += `<div class="top-acct"><a href="/wallet" class="top-wallet" title="Wallet balance: add money"><span class="top-wallet-val">₹${Number(row.balance || 0).toFixed(2)}</span><span class="top-plus" aria-hidden="true">+</span></a><button type="button" class="avatar-btn" id="acct-btn" aria-label="Account menu" aria-expanded="false">${esc(initial)}</button><div class="acct-menu" id="acct-menu" hidden><div class="acct-head"><b>${esc(row.name || 'User')}</b><span data-em="${emHex(row.email || '')}"></span></div><a href="/wallet">Wallet</a><a href="/orders">Order History</a><a href="/stats">Stats</a><a href="/settings">Settings</a><a href="/logout" class="acct-out">Log out</a></div></div>`;
     } else {
       actions += `<a href="/logout" class="nav-link">Log out</a>`;
     }
@@ -241,6 +241,7 @@ ${WA_FLOAT}
 </div>
 </header>
 <main class="wrap">${body}</main>
+${EMAIL_JS}
 ${WA_FLOAT}
 </body></html>`;
   }
@@ -255,6 +256,7 @@ ${WA_FLOAT}
 <main class="wrap">${body}</main>
 ${opts.footerEn ? SITE_FOOTER_EN : SITE_FOOTER}
 ${bottomNav}
+${EMAIL_JS}
 ${WA_FLOAT}
 ${s.userId ? TOPBAR_JS : ''}
 ${opts.tab ? SECTION_ROUTER_JS : ''}
@@ -314,6 +316,7 @@ const SECTION_ROUTER_JS = `<script>
     node.setAttribute('data-route', route);
     node.hidden = true;
     node.innerHTML = html;
+    if (window.__decodeEmails) window.__decodeEmails(node);
     main.appendChild(node);
     var tracked = [];
     var origDocAdd = document.addEventListener, origWinAdd = window.addEventListener;
@@ -592,6 +595,23 @@ function bottomNavHtml(tab) {
 const authPage = (req, title, body) => page(req, title, body, { auth: true });
 
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// Email addresses are sent as hex in data-em and decoded in the browser, so
+// proxies like Cloudflare Email Obfuscation cannot replace them with [email protected].
+const emHex = s => Buffer.from(String(s == null ? '' : s), 'utf8').toString('hex');
+const EMAIL_JS = `<script>
+(function(){
+  window.__decodeEmails = function(root){
+    var els = (root || document).querySelectorAll('[data-em]');
+    for (var i = 0; i < els.length; i++) {
+      var h = els[i].getAttribute('data-em') || '';
+      var v = '';
+      try { v = decodeURIComponent(h.replace(/../g, '%$&')); } catch (e) {}
+      if (v) els[i].textContent = v;
+    }
+  };
+  window.__decodeEmails(document);
+})();
+</script>`;
 
 // ---------- SastaSMS helpers ----------
 
@@ -2501,7 +2521,7 @@ ${msg ? `<div class="${isErr ? 'err' : 'ok'} set-msg" role="status">${esc(msg)}<
 <section class="card set-card">
 <h2>Profile</h2>
 <div class="set-row"><span>Name</span><b>${esc(u.name)}</b></div>
-<div class="set-row"><span>Email</span><b>${esc(u.email)}</b></div>
+<div class="set-row"><span>Email</span><b data-em="${emHex(u.email)}"></b></div>
 <div class="set-row"><span>Wallet balance</span><b>₹${Number(u.balance || 0).toFixed(2)}</b></div>
 <div class="set-row"><span>Total orders</span><b>${orderCount}</b></div>
 ${joined ? `<div class="set-row"><span>Member since</span><b>${esc(joined)}</b></div>` : ''}
@@ -3228,7 +3248,7 @@ function istMonthStartMs(now) {
 function adminDepositCard(d, actionsHtml) {
   return `<article class="deposit-item">
 <div class="deposit-top"><span class="deposit-amt">Rs ${d.amount}</span><span class="deposit-date">${depositDate(d.created_at)}</span></div>
-<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email">${esc(d.email)}</span></div>
+<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email" data-em="${emHex(d.email)}"></span></div>
 <div class="deposit-field"><span class="deposit-label">UTR</span><span class="deposit-utr">${esc(d.utr)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Payment screenshot</span>${d.screenshot ? `<a class="deposit-shot-link" href="/deposit-shot/${d.id}" target="_blank" rel="noopener"><img class="deposit-shot" src="/deposit-shot/${d.id}" alt="Payment screenshot"></a><a class="deposit-shot-open" href="/deposit-shot/${d.id}" target="_blank" rel="noopener">Open full screenshot</a>` : '<span class="muted">No screenshot (old request)</span>'}</div>
 ${actionsHtml}</article>`;
@@ -3242,7 +3262,7 @@ function adminAdjCard(a) {
     ? 'Rs ' + Number(a.old_balance).toFixed(2) + ' → Rs ' + Number(a.new_balance).toFixed(2)
     : 'Old record (balance not saved)';
   return `<article class="deposit-item">
-<div class="deposit-top"><span class="deposit-email">${esc(a.email || ('User #' + a.user_id))}</span><span class="deposit-amt">${amt >= 0 ? '+' : '-'} Rs ${Math.abs(amt).toFixed(2)}</span></div>
+<div class="deposit-top"><span class="deposit-email" data-em="${emHex(a.email || ('User #' + a.user_id))}"></span><span class="deposit-amt">${amt >= 0 ? '+' : '-'} Rs ${Math.abs(amt).toFixed(2)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Reason</span><span class="deposit-utr">${esc(a.reason || '')}</span></div>
 <div class="deposit-field"><span class="deposit-label">Wallet</span><span class="deposit-utr">${esc(bal)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Time</span><span class="deposit-utr">${esc(depositDate(a.created_at))} · by ${esc(a.actor || 'admin')}</span></div>
@@ -3314,7 +3334,7 @@ app.get(ADMIN, (req, res) => {
 ` +
     (resetReqs.length ? `<div class="deposit-list">` + resetReqs.map(r => `<article class="deposit-item">
 <div class="deposit-top"><span class="deposit-email">${esc(r.name)}</span><span class="deposit-date">${depositDate(r.created_at)}</span></div>
-<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email">${esc(r.email)}</span></div>
+<div class="deposit-field"><span class="deposit-label">User email</span><span class="deposit-email" data-em="${emHex(r.email)}"></span></div>
 <form method="post" action="${ADMIN}/reset-requests/${r.id}" class="deposit-actions adjust-form">
 <input class="input" name="password" type="text" minlength="8" placeholder="New password (8+ characters)" autocomplete="off" required>
 <button class="btn btn-primary">Set new password</button>
@@ -3339,7 +3359,7 @@ app.get(ADMIN, (req, res) => {
 </section>
 <div class="deposit-list">
 ` + users.map(u => `<article class="deposit-item admin-user">
-<div class="deposit-top"><span class="deposit-email">${esc(u.email)}</span><span class="deposit-amt">Rs ${Number(u.balance).toFixed(2)}</span></div>
+<div class="deposit-top"><span class="deposit-email" data-em="${emHex(u.email)}"></span><span class="deposit-amt">Rs ${Number(u.balance).toFixed(2)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Name</span><span class="deposit-utr">${esc(u.name)} · ${u.last_seen >= onlineCheck ? 'online now' : 'offline'}</span></div>
 <form method="post" action="${ADMIN}/user/${u.id}/adjust" class="deposit-actions adjust-form">
 <input class="input" name="amount" type="number" step="0.01" placeholder="e.g. -35" required>
@@ -3362,7 +3382,7 @@ app.get(ADMIN, (req, res) => {
 </section>
 ` +
     (upiRecharges.length ? `<div class="deposit-list">` + upiRecharges.map(r => `<article class="deposit-item">
-<div class="deposit-top"><span class="deposit-email">${esc(r.email)}</span><span class="deposit-amt">+ Rs ${Number(r.amount).toFixed(2)}</span></div>
+<div class="deposit-top"><span class="deposit-email" data-em="${emHex(r.email)}"></span><span class="deposit-amt">+ Rs ${Number(r.amount).toFixed(2)}</span></div>
 <div class="deposit-field"><span class="deposit-label">Paid</span><span class="deposit-utr">Rs ${Number(r.paid_amount).toFixed(2)} · UTR: ${esc(r.utr || 'Not in message')}</span></div>
 <div class="deposit-field"><span class="deposit-label">Payment ID</span><span class="deposit-utr">${esc(r.session_id)} · ${esc(String(r.created_at))}</span></div>
 </article>`).join('') + `</div>`
@@ -3665,7 +3685,7 @@ app.get('/admin/customers', needAdmin, (req, res) => {
     const online = u.last_seen >= onlineCheck;
     return `<tr class="cust-row" onclick="location.href='/admin/customers/${u.id}'">
 <td><a class="cust-name-link" href="/admin/customers/${u.id}">${esc(u.name)}</a><span class="cust-id">#${u.id}</span></td>
-<td class="cust-email">${esc(u.email)}</td>
+<td class="cust-email"><span data-em="${emHex(u.email)}"></span></td>
 <td class="cust-num">Rs ${Number(u.balance).toFixed(2)}</td>
 <td class="cust-num">${u.orders_total}${u.orders_done ? ` <span class="cust-sub">(${u.orders_done} OTP)</span>` : ''}</td>
 <td class="cust-num">Rs ${Number(u.spent).toFixed(2)}</td>
@@ -3732,7 +3752,7 @@ app.get('/admin/customers/:id', needAdmin, (req, res) => {
   const adjHtml = adjustments.length ? '<div class="wallet-hist-list">' + adjustments.map(a => adminAdjCard({ ...a, email: u.email })).join('') + '</div>' : '<p class="muted">No wallet adjustments yet.</p>';
   res.send(page(req, 'SastaNumber Admin - ' + u.name, `<section class="card admin-summary">
 <div class="admin-head"><h2>${esc(u.name)} <span class="cust-badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></h2><span class="admin-count">Customer #${u.id}</span></div>
-<p class="admin-note"><b>Email:</b> ${esc(u.email)} · <b>Joined:</b> ${esc(depositDate(u.created_at))} · <b>Last seen:</b> ${esc(seenDate(u.last_seen))}</p>
+<p class="admin-note"><b>Email:</b> <span data-em="${emHex(u.email)}"></span> · <b>Joined:</b> ${esc(depositDate(u.created_at))} · <b>Last seen:</b> ${esc(seenDate(u.last_seen))}</p>
 </section>
 
 <section class="admin-stats">
