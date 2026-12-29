@@ -152,6 +152,16 @@ const SITE_FOOTER = `<footer class="site-footer">
 <p class="site-footer-links"><a href="/terms">नियम और शर्तें</a></p>
 </div>
 </footer>`;
+// English footer for the logged-out public landing page only.
+const TERMS_DISCLAIMER_EN = 'Important note: SastaNumber virtual numbers are only for valid use, such as protecting your personal information, testing apps and signing up for normal services. Using these numbers for fraud, cheating, harassing anyone or any illegal work is strictly forbidden. If this is found, the account will be closed without notice and the wallet money will not be returned. The user is fully responsible for the messages received on the number and their use.';
+const TERMS_REFUND_EN = 'Refund rule: A number cannot be cancelled for five minutes after you take it. After five minutes, if the OTP has not arrived, you can cancel the number and get your money back. There is no refund after the OTP arrives. The number stays active for twenty minutes.';
+const SITE_FOOTER_EN = `<footer class="site-footer">
+<div class="site-footer-in">
+<p>${TERMS_DISCLAIMER_EN}</p>
+<p>${TERMS_REFUND_EN}</p>
+<p class="site-footer-links"><a href="/terms">Terms and Conditions</a></p>
+</div>
+</footer>`;
 
 const page = (req, title, body, opts = {}) => {
   const s = (req && req.session) || {};
@@ -234,7 +244,7 @@ ${WA_FLOAT}
 <nav class="nav-actions">${actions}</nav>
 </div></header>
 <main class="wrap">${body}</main>
-${SITE_FOOTER}
+${opts.footerEn ? SITE_FOOTER_EN : SITE_FOOTER}
 ${bottomNav}
 ${WA_FLOAT}
 ${s.userId ? TOPBAR_JS : ''}
@@ -850,8 +860,8 @@ ${field('Password', ICON_LOCK, '<input name="password" type="password" placehold
 
 // ---------- Google indexing: sitemap, robots, public home page ----------
 const SITE_URL = 'https://sastanumber.dpdns.org';
-const HOME_TITLE = 'सस्ता नंबर - सस्ते वर्चुअल नंबर और OTP';
-const HOME_DESC = 'सस्ता नंबर पर WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए सस्ते अस्थायी वर्चुअल नंबर और OTP मिलते हैं।';
+const HOME_TITLE = 'SastaNumber - Cheap Virtual Numbers and OTP';
+const HOME_DESC = 'Get cheap temporary virtual numbers and OTP on SastaNumber for WhatsApp, Telegram, Google and other apps.';
 
 app.get('/sitemap.xml', (req, res) => {
   res.set('Content-Type', 'application/xml; charset=utf-8');
@@ -869,16 +879,16 @@ app.get('/robots.txt', (req, res) => {
 
 const homePublicBody = `<section class="card pub-hero">
 <p class="eyebrow">SastaNumber</p>
-<h1>सस्ता नंबर - सस्ते वर्चुअल नंबर और OTP</h1>
-<p class="pub-lead">SastaNumber एक OTP और वर्चुअल नंबर वेबसाइट है। यहाँ आप WhatsApp, Telegram, Google और दूसरे ऐप्स के लिए अस्थायी वर्चुअल नंबर बहुत कम कीमत में ले सकते हैं और अपना OTP देख सकते हैं।</p>
+<h1>SastaNumber - Cheap Virtual Numbers and OTP</h1>
+<p class="pub-lead">SastaNumber is an OTP and virtual number website. Here you can get temporary virtual numbers for WhatsApp, Telegram, Google and other apps at a very low price and see your OTP.</p>
 <div class="pub-cta">
-<a class="btn btn-primary" href="/signup">Sign up — नया अकाउंट बनाएं</a>
-<a class="btn btn-outline" href="/login">Login — लॉग इन करें</a>
+<a class="btn btn-primary" href="/signup">Sign up — Create new account</a>
+<a class="btn btn-outline" href="/login">Login — Log in</a>
 </div>
 </section>
 
 <section class="card">
-<h2>किन ऐप्स के लिए नंबर मिलते हैं?</h2>
+<h2>Which apps can you get numbers for?</h2>
 <ul class="pub-apps">
 <li class="pub-app"><span class="dot" style="background:#25D366">W</span>WhatsApp</li>
 <li class="pub-app"><span class="dot" style="background:#229ED9">T</span>Telegram</li>
@@ -890,16 +900,16 @@ const homePublicBody = `<section class="card pub-hero">
 <li class="pub-app"><span class="dot" style="background:#FF9900">a</span>Amazon</li>
 <li class="pub-app"><span class="dot" style="background:#5865F2">D</span>Discord</li>
 </ul>
-<p class="muted">… और भी बहुत सारे ऐप्स और देशों के नंबर उपलब्ध हैं।</p>
+<p class="muted">… and many more apps and countries are available.</p>
 </section>
 
 <section class="card">
-<h2>यह कैसे काम करता है?</h2>
+<h2>How does it work?</h2>
 <ol class="pub-steps">
-<li class="pub-step"><span class="pub-num">1</span><div><b>अकाउंट बनाइए</b><p class="muted">Sign up करें और अपने वॉलेट में UPI से पैसे डालें।</p></div></li>
-<li class="pub-step"><span class="pub-num">2</span><div><b>ऐप और देश चुनिए</b><p class="muted">WhatsApp, Telegram, Google या दूसरा ऐप चुनें और देश चुनकर नंबर लें।</p></div></li>
-<li class="pub-step"><span class="pub-num">3</span><div><b>OTP देखिए</b><p class="muted">नंबर 20 मिनट तक चालू रहता है। इस दौरान आप OTP देख सकते हैं।</p></div></li>
-<li class="pub-step"><span class="pub-num">4</span><div><b>OTP न आए तो रिफ़ंड</b><p class="muted">5 मिनट बाद अगर OTP नहीं आया, तो नंबर कैंसल करके पैसे वापस पा सकते हैं। OTP आने के बाद रिफ़ंड नहीं मिलता।</p></div></li>
+<li class="pub-step"><span class="pub-num">1</span><div><b>Create an account</b><p class="muted">Sign up and add money to your wallet using UPI.</p></div></li>
+<li class="pub-step"><span class="pub-num">2</span><div><b>Choose app and country</b><p class="muted">Choose WhatsApp, Telegram, Google or another app, pick a country and get a number.</p></div></li>
+<li class="pub-step"><span class="pub-num">3</span><div><b>See the OTP</b><p class="muted">The number stays active for 20 minutes. You can see the OTP during this time.</p></div></li>
+<li class="pub-step"><span class="pub-num">4</span><div><b>Refund if no OTP</b><p class="muted">After 5 minutes, if the OTP has not arrived, you can cancel the number and get your money back. There is no refund after the OTP arrives.</p></div></li>
 </ol>
 <div class="pub-cta">
 <a class="btn btn-primary" href="/signup">Sign up</a>
@@ -1125,7 +1135,7 @@ async function getCountryList(service) {
 
 app.get('/', async (req, res) => {
   if (!req.session.userId) {
-    return res.send(page(req, HOME_TITLE, homePublicBody, { desc: HOME_DESC, canonical: SITE_URL + '/' }));
+    return res.send(page(req, HOME_TITLE, homePublicBody, { desc: HOME_DESC, canonical: SITE_URL + '/', footerEn: true }));
   }
   const u = db.prepare('SELECT name, balance FROM users WHERE id = ?').get(req.session.userId);
   const wantSvc = String(req.query.service || '');
