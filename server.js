@@ -899,15 +899,15 @@ const homePublicBody = `<section class="card pub-hero">
 <section class="card">
 <h2>Which apps can you get numbers for?</h2>
 <ul class="pub-apps">
-<li class="pub-app"><span class="dot" style="background:#25D366">W</span>WhatsApp</li>
-<li class="pub-app"><span class="dot" style="background:#229ED9">T</span>Telegram</li>
-<li class="pub-app"><span class="dot" style="background:#EA4335">G</span>Google, Gmail, YouTube</li>
-<li class="pub-app"><span class="dot" style="background:#1877F2">f</span>Facebook</li>
-<li class="pub-app"><span class="dot" style="background:#E1306C">I</span>Instagram</li>
-<li class="pub-app"><span class="dot" style="background:#0f172a;border:1px solid #334155">X</span>X (Twitter)</li>
-<li class="pub-app"><span class="dot" style="background:#111827;border:1px solid #334155">♪</span>TikTok</li>
-<li class="pub-app"><span class="dot" style="background:#FF9900">a</span>Amazon</li>
-<li class="pub-app"><span class="dot" style="background:#5865F2">D</span>Discord</li>
+<li class="pub-app"><span class="dot"><img src="/logos/whatsapp.svg" alt="" width="20" height="20"></span>WhatsApp</li>
+<li class="pub-app"><span class="dot"><img src="/logos/telegram.png" alt="" width="20" height="20"></span>Telegram</li>
+<li class="pub-app"><span class="dot"><img src="/logos/google.png" alt="" width="20" height="20"></span><span class="dot"><img src="/logos/gmail.svg" alt="" width="20" height="20"></span><span class="dot"><img src="/logos/youtube.png" alt="" width="20" height="20"></span>Google, Gmail, YouTube</li>
+<li class="pub-app"><span class="dot"><img src="/logos/facebook.png" alt="" width="20" height="20"></span>Facebook</li>
+<li class="pub-app"><span class="dot"><img src="/logos/instagram.png" alt="" width="20" height="20"></span>Instagram</li>
+<li class="pub-app"><span class="dot"><img src="/logos/x.png" alt="" width="20" height="20"></span>X (Twitter)</li>
+<li class="pub-app"><span class="dot"><img src="/logos/tiktok.svg" alt="" width="20" height="20"></span>TikTok</li>
+<li class="pub-app"><span class="dot"><img src="/logos/amazon.svg" alt="" width="20" height="20"></span>Amazon</li>
+<li class="pub-app"><span class="dot"><img src="/logos/discord.png" alt="" width="20" height="20"></span>Discord</li>
 </ul>
 <p class="muted">… and many more apps and countries are available.</p>
 </section>
