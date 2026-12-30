@@ -1,4 +1,14 @@
 require('dotenv').config();
+
+// Process-level safety nets. A socket or library error must never kill the web
+// server. Only clear startup errors (database, port binding) call process.exit.
+process.on('uncaughtException', err => {
+  console.error('[error] Uncaught exception: ' + (err && err.stack ? err.stack : err));
+});
+process.on('unhandledRejection', reason => {
+  console.error('[error] Unhandled rejection: ' + (reason && reason.stack ? reason.stack : reason));
+});
+
 const express = require('express');
 const session = require('express-session');
 const rateLimit = require('express-rate-limit');
@@ -4049,7 +4059,4 @@ server.on('error', err => {
   console.error('[startup] Server could not start on ' + HOST + ':' + PORT + ': ' + err.message);
   process.exit(1);
 });
-process.on('uncaughtException', err => {
-  console.error('[fatal] ' + (err && err.stack ? err.stack : err));
-  process.exit(1);
-});
+

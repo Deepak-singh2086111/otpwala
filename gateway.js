@@ -223,18 +223,42 @@ function setProcessedIds(ids) {
   } catch (e) {}
 }
 
-async function pollGmailOnce({ user, pass }) {
+function logPollerError(err) {
+  const msg = err && err.message ? err.message : String(err);
+  console.error('[upi] Email poller error: ' + msg);
+}
+
+async function pollGmailOnce({ user, pass, host, port } = {}) {
   const { ImapFlow } = require('imapflow');
   const client = new ImapFlow({
-    host: 'imap.gmail.com',
-    port: 993,
+    host: host || env('IMAP_HOST') || 'imap.gmail.com',
+    port: Number(port || env('IMAP_PORT')) || 993,
     secure: true,
     auth: { user, pass },
-    logger: false
+    logger: false,
+    connectionTimeout: 30 * 1000,
+    greetingTimeout: 20 * 1000,
+    socketTimeout: 60 * 1000
   });
-  await client.connect();
+  // Attach error listeners BEFORE connect. ImapFlow only keeps a one-time
+  // listener on its TLS socket and removes it on close, so a late socket error
+  // (read ECONNABORTED) would otherwise be unhandled and kill the process.
+  client.on('error', err => { logPollerError(err); });
+  let socketWatched = false;
+  const watchSocket = () => {
+    try {
+      if (socketWatched || !client.socket || typeof client.socket.on !== 'function') return;
+      socketWatched = true;
+      client.socket.on('error', err => { logPollerError(err); });
+      if (typeof client.socket.on === 'function') {
+        client.socket.on('tlsClientError', err => { logPollerError(err); });
+      }
+    } catch (e) { /* socket already gone */ }
+  };
   let creditedCount = 0;
   try {
+    await client.connect();
+    watchSocket();
     const FOLDERS = ['[Gmail]/Spam', 'INBOX'];
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
     let processed = getProcessedIds();
@@ -270,7 +294,17 @@ async function pollGmailOnce({ user, pass }) {
     }
     if (changed) setProcessedIds(processed);
   } finally {
-    await client.logout().catch(() => {});
+    // Keep the error listener on any socket that was created, even if connect
+    // failed or logout is in progress. Late TLS errors are logged, not thrown.
+    watchSocket();
+    try {
+      let t = null;
+      await Promise.race([
+        client.logout().catch(() => {}),
+        new Promise(resolve => { t = setTimeout(resolve, 5000); if (t.unref) t.unref(); })
+      ]);
+      if (t) clearTimeout(t);
+    } catch (e) { /* ignore logout errors */ }
   }
   return { creditedCount };
 }
@@ -279,26 +313,42 @@ function startEmailPoller() {
   const user = env('GMAIL_USER');
   const pass = env('GMAIL_APP_PASSWORD');
   const intervalSec = Math.max(5, Number(env('EMAIL_POLL_SECONDS')) || 15);
+  const baseMs = intervalSec * 1000;
+  const MAX_BACKOFF_MS = 5 * 60 * 1000;
   if (!user || !pass) {
     console.warn('[startup] GMAIL_USER / GMAIL_APP_PASSWORD is not set. Auto UPI email checking is off; manual screenshot + UTR deposit still works.');
     return;
   }
+  // Only one poller can run at a time, even if startEmailPoller is called twice.
+  if (startEmailPoller.started) return;
+  startEmailPoller.started = true;
   console.log('[upi] Gmail IMAP poller started for ' + user + ' (INBOX + Spam every ' + intervalSec + 's)');
-  let running = false;
+  let timer = null;
+  let failures = 0;
+  const schedule = (delayMs) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(run, delayMs);
+    if (timer.unref) timer.unref();
+  };
   const run = async () => {
-    if (running) return;
-    running = true;
+    timer = null;
+    let failed = false;
     try {
       await pollGmailOnce({ user, pass });
+      failures = 0;
     } catch (err) {
-      console.error('[upi] Email poller error: ' + (err && err.message ? err.message : err));
-    } finally {
-      running = false;
+      failed = true;
+      failures++;
+      logPollerError(err);
     }
+    // Normal wait is the poll interval (15s). After an error wait longer each
+    // time: 30s, 60s, 120s ... up to 5 minutes. The next poll starts only after
+    // this one finished, so two IMAP connections are never open at the same time.
+    let delay = baseMs;
+    if (failed) delay = Math.min(baseMs * Math.pow(2, Math.min(failures, 10)), MAX_BACKOFF_MS);
+    schedule(delay);
   };
-  run();
-  const timer = setInterval(run, intervalSec * 1000);
-  if (timer.unref) timer.unref();
+  schedule(0);
 }
 
 // Expire old sessions every 30s so the timer and history stay correct without
