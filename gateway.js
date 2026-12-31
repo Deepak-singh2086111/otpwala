@@ -8,7 +8,7 @@ const crypto = require('crypto');
 const db = require('./db');
 
 const SESSION_MINUTES = 5;
-const MIN_AMOUNT = 10;
+const MIN_AMOUNT = 1;
 const MAX_AMOUNT = 2000;
 const LATE_MS = 30 * 60 * 1000; // late payment recovery window
 
@@ -77,7 +77,7 @@ function pickUniqueAmount(baseAmount) {
 function createSession(userId, baseAmount) {
   expireOldSessions();
   const base = round2(baseAmount);
-  if (!(base >= MIN_AMOUNT && base <= MAX_AMOUNT)) throw new Error('Amount must be Rs 10 to Rs 2000.');
+  if (!(base >= MIN_AMOUNT && base <= MAX_AMOUNT)) throw new Error('Amount must be Rs 1 to Rs 2000.');
   if (!upiId()) throw new Error('UPI_ID is not set on the server.');
   // Only one open session per user: close older pending ones.
   db.prepare("UPDATE payment_sessions SET status='CANCELLED' WHERE user_id=? AND status='PENDING'").run(userId);

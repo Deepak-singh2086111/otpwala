@@ -3128,11 +3128,11 @@ app.get('/wallet', needLogin, async (req, res) => {
 </section>
 
 <section class="card" id="upi-recharge">
-<h2>Instant UPI recharge (Rs 10 to Rs 2000)</h2>
+<h2>Instant UPI recharge (Rs 1 to Rs 2000)</h2>
 <p class="muted">Choose an amount. This page creates a payment ID (FAM_...) and a special amount with paise, for example Rs 100.37. Pay that exact amount within 5 minutes. The wallet is credited automatically when the payment is found.</p>
 <div class="form">
-<label class="field-label" for="rc-amount">Amount (Rs 10 to Rs 2000)</label>
-<input class="input" id="rc-amount" type="number" min="10" max="2000" step="1" value="100" inputmode="numeric">
+<label class="field-label" for="rc-amount">Amount (Rs 1 to Rs 2000)</label>
+<input class="input" id="rc-amount" type="number" min="1" max="2000" step="1" value="100" inputmode="numeric">
 <button class="btn btn-primary btn-block" id="rc-pay" type="button">Pay with UPI</button>
 </div>
 <div id="rc-err" class="err" hidden></div>
@@ -3168,7 +3168,7 @@ ${rechargeHtml}
 <h2>Manual deposit (screenshot + UTR)</h2>
 <p class="muted">If auto verify does not find your payment, pay first, then upload the payment screenshot and enter the UTR number. Admin will approve it and your money will be added to the wallet within 12 hours.</p>
 <form method="post" action="/deposit" class="form" id="deposit-form">
-<input class="input" name="amount" type="number" min="10" step="1" placeholder="Amount paid (Rs)" required>
+<input class="input" name="amount" type="number" min="1" step="1" placeholder="Amount paid (Rs)" required>
 <label class="field-label" for="shot">Payment screenshot (any image: JPG, PNG, WEBP, HEIC, GIF, BMP)</label>
 <input class="input file-input" id="shot" type="file" accept="image/*" required>
 <input type="hidden" name="screenshot" id="screenshot-data">
@@ -3246,7 +3246,7 @@ ${rechargeHtml}
 </section>
 <script>
 (function(){
-  var MINA = 10, MAXA = 2000;
+  var MINA = 1, MAXA = 2000;
   var payBtn = document.getElementById('rc-pay'), amountIn = document.getElementById('rc-amount');
   var panel = document.getElementById('rc-panel'), err = document.getElementById('rc-err');
   var amtEl = document.getElementById('rc-amt'), qrEl = document.getElementById('rc-qr'), sidEl = document.getElementById('rc-sid');
@@ -3308,7 +3308,7 @@ ${rechargeHtml}
   if (payBtn) payBtn.addEventListener('click', function(){
     say('');
     var a = Number(amountIn.value);
-    if (!(a >= MINA && a <= MAXA)) { say('Enter an amount from Rs 10 to Rs 2000.'); return; }
+    if (!(a >= MINA && a <= MAXA)) { say('Enter an amount from Rs 1 to Rs 2000.'); return; }
     payBtn.disabled = true;
     fetch('/api/recharge/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' }, body: JSON.stringify({ amount: a }) })
       .then(function(r){ return r.json(); })
@@ -3359,7 +3359,7 @@ app.post('/deposit', needLogin, (req, res) => {
   const utr = String(req.body.utr || '').trim();
   const shot = String(req.body.screenshot || '');
   const back = (m, isErr) => res.send(page(req, 'SastaNumber', `<section class="card auth-card"><h2>Wallet</h2><p class="${isErr ? 'err' : 'ok'}">${esc(m)}</p><a class="btn btn-outline btn-block" href="/wallet">Back</a></section>`));
-  if (!(amount >= 10)) return back('Check the amount and transaction ID.', true);
+  if (!(amount >= 1)) return back('Check the amount and transaction ID.', true);
   if (!/^\d{8,12}$/.test(utr)) return back('Enter a valid UTR number (8 to 12 digits, numbers only).', true);
   // Accept any image type: jpg, jpeg, png, webp, heic, gif, bmp and more
   const m = shot.match(/^data:image\/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i);
@@ -3398,12 +3398,12 @@ function sameSecret(a, b) {
   try { return crypto.timingSafeEqual(x, y); } catch (e) { return false; }
 }
 
-// Start a recharge session: Rs 10 to Rs 2000. The gateway adds unique paise and
+// Start a recharge session: Rs 1 to Rs 2000. The gateway adds unique paise and
 // a FAM_XXXXXXXX payment id, and the session ends after 5 minutes.
 app.post('/api/recharge/create', rechargeLimiter, needApiLogin, async (req, res) => {
   const amount = Number(req.body && req.body.amount);
   if (!Number.isFinite(amount) || amount < gateway.MIN_AMOUNT || amount > gateway.MAX_AMOUNT) {
-    return res.status(400).json({ ok: false, error: 'Amount must be Rs 10 to Rs 2000.' });
+    return res.status(400).json({ ok: false, error: 'Amount must be Rs 1 to Rs 2000.' });
   }
   try {
     const s = gateway.createSession(req.session.userId, amount);
