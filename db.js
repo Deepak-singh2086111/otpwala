@@ -17,6 +17,11 @@ CREATE TABLE IF NOT EXISTS users (
   balance REAL NOT NULL DEFAULT 0,
   last_seen INTEGER NOT NULL DEFAULT 0,
   terms_accepted_at TEXT,
+  signup_ip TEXT NOT NULL DEFAULT '',
+  signup_city TEXT NOT NULL DEFAULT '',
+  signup_region TEXT NOT NULL DEFAULT '',
+  signup_country TEXT NOT NULL DEFAULT '',
+  signup_geo_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -213,6 +218,24 @@ try {
 // Older site.db files have no terms_accepted_at column for users. Add it.
 if (!userCols.some(c => c.name === 'terms_accepted_at')) {
   db.exec('ALTER TABLE users ADD COLUMN terms_accepted_at TEXT');
+}
+
+// Older site.db files have no signup IP/location columns for users. Add them.
+const userGeoCols = db.prepare('PRAGMA table_info(users)').all();
+if (!userGeoCols.some(c => c.name === 'signup_ip')) {
+  db.exec("ALTER TABLE users ADD COLUMN signup_ip TEXT NOT NULL DEFAULT ''");
+}
+if (!userGeoCols.some(c => c.name === 'signup_city')) {
+  db.exec("ALTER TABLE users ADD COLUMN signup_city TEXT NOT NULL DEFAULT ''");
+}
+if (!userGeoCols.some(c => c.name === 'signup_region')) {
+  db.exec("ALTER TABLE users ADD COLUMN signup_region TEXT NOT NULL DEFAULT ''");
+}
+if (!userGeoCols.some(c => c.name === 'signup_country')) {
+  db.exec("ALTER TABLE users ADD COLUMN signup_country TEXT NOT NULL DEFAULT ''");
+}
+if (!userGeoCols.some(c => c.name === 'signup_geo_at')) {
+  db.exec('ALTER TABLE users ADD COLUMN signup_geo_at TEXT');
 }
 
 // Older site.db files have no old_balance/new_balance/actor columns for wallet_adjustments. Add them.

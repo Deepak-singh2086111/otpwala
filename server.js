@@ -20,6 +20,8 @@ const { SERVICES } = require('./services');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
+const nodeFetch = require('node-fetch');
 const QRCode = require('qrcode');
 const nodemailer = require('nodemailer');
 const gateway = require('./gateway');
@@ -81,7 +83,69 @@ try {
 
 const app = express();
 // Behind Cloudflare / the host proxy: count rate limits per real visitor
-app.set('trust proxy', 1);
+// Cloudflare edge + local cloudflared tunnel are the only trusted proxies.
+app.set('trust proxy', ip => {
+  const a = String(ip || '').replace(/^::ffff:/, '');
+  return a === '127.0.0.1' || a === '::1' || a.startsWith('10.') || a.startsWith('192.168.') || /^172\.(1[6-9]|2\d|3[01])\./.test(a);
+});
+
+// Real visitor IP: Cloudflare header first, then first X-Forwarded-For entry,
+// then the socket address.
+function cleanIp(raw) {
+  let ip = String(raw || '').trim();
+  if (ip.startsWith('[')) {
+    const end = ip.indexOf(']');
+    if (end > 0) ip = ip.slice(1, end);
+  } else if (/^\d+\.\d+\.\d+\.\d+:\d+$/.test(ip)) {
+    ip = ip.slice(0, ip.lastIndexOf(':'));
+  }
+  if (ip.toLowerCase().startsWith('::ffff:')) ip = ip.slice(7);
+  return net.isIP(ip) ? ip : '';
+}
+function clientIp(req) {
+  const h = req.headers || {};
+  const cf = cleanIp(h['cf-connecting-ip']);
+  if (cf) return cf;
+  const xff = String(h['x-forwarded-for'] || '').split(',')[0];
+  const fromXff = cleanIp(xff);
+  if (fromXff) return fromXff;
+  return cleanIp(req.ip || (req.socket && req.socket.remoteAddress) || '');
+}
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const p = ip.split('.').map(Number);
+    if (p[0] === 10 || p[0] === 127 || p[0] === 0) return true;
+    if (p[0] === 192 && p[1] === 168) return true;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    if (p[0] === 169 && p[1] === 254) return true;
+    return false;
+  }
+  const low = String(ip || '').toLowerCase();
+  if (low === '::1' || low === '::') return true;
+  return low.startsWith('fc') || low.startsWith('fd') || low.startsWith('fe80');
+}
+const geoCache = new Map();
+// Free IP location lookup. It never throws; on failure it returns null.
+async function geoLookup(ip) {
+  if (!ip || !net.isIP(ip) || isPrivateIp(ip)) return null;
+  if (geoCache.has(ip)) return geoCache.get(ip);
+  try {
+    const r = await nodeFetch('http://ip-api.com/json/' + encodeURIComponent(ip) + '?fields=status,city,regionName,country,query', { timeout: 2500 });
+    if (!r.ok) return null;
+    const j = await r.json();
+    if (!j || j.status !== 'success') return null;
+    const g = {
+      city: String(j.city || '').trim(),
+      region: String(j.regionName || '').trim(),
+      country: String(j.country || '').trim()
+    };
+    if (geoCache.size >= 500) geoCache.clear();
+    geoCache.set(ip, g);
+    return g;
+  } catch (e) {
+    return null;
+  }
+}
 
 // Payment screenshots are saved here (set UPLOAD_DIR on a host with a disk)
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(__dirname, 'uploads');
@@ -1125,7 +1189,7 @@ app.get('/contact', (req, res) => {
   res.send(page(req, 'SastaNumber - Contact Us', contactBody, { footerEn: true }));
 });
 
-app.post('/signup', authLimiter, (req, res) => {
+app.post('/signup', authLimiter, async (req, res) => {
   const { name, email, password, password2 } = req.body;
   const fail = msg => res.send(authPage(req, 'Sign up', `<section class="auth-card"><h1 class="auth-title">Create account</h1><p class="err">${esc(msg)}</p><a class="btn btn-outline btn-block" href="/signup">Back</a></section>`));
   const termsOk = req.body.terms === '1' || req.body.terms === 'on' || req.body.terms === 'true';
@@ -1136,7 +1200,16 @@ app.post('/signup', authLimiter, (req, res) => {
   const mail = email.trim().toLowerCase();
   if (db.prepare('SELECT id FROM users WHERE email = ?').get(mail)) return fail('This email already has an account.');
   const hash = bcrypt.hashSync(password, 12);
-  const info = db.prepare('INSERT INTO users (name, email, password_hash, terms_accepted_at) VALUES (?, ?, ?, ?)').run(name.trim(), mail, hash, new Date().toISOString());
+  const ip = clientIp(req);
+  const info = db.prepare('INSERT INTO users (name, email, password_hash, terms_accepted_at, signup_ip) VALUES (?, ?, ?, ?, ?)').run(name.trim(), mail, hash, new Date().toISOString(), ip);
+  // Location lookup is optional. A slow or failed lookup never stops signup.
+  try {
+    const g = await geoLookup(ip);
+    if (g) {
+      db.prepare('UPDATE users SET signup_city = ?, signup_region = ?, signup_country = ?, signup_geo_at = ? WHERE id = ?')
+        .run(g.city, g.region, g.country, new Date().toISOString(), info.lastInsertRowid);
+    }
+  } catch (e) {}
   req.session.userId = info.lastInsertRowid;
   res.redirect('/');
 });
@@ -3902,6 +3975,17 @@ function seenDate(ms) {
   return d.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true });
 }
 
+// Signup IP and city/region/country for the Customers table. "—" for old users.
+function customerLocationCell(u) {
+  const place = [u.signup_city, u.signup_region, u.signup_country]
+    .map(x => String(x || '').trim()).filter(Boolean).join(', ');
+  const ip = String(u.signup_ip || '').trim();
+  if (!place && !ip) return '—';
+  let html = place ? esc(place) : '—';
+  if (ip) html += `<span class="cust-ip">${esc(ip)}</span>`;
+  return html;
+}
+
 // All customers with wallet, orders and online status. Search by name, email or order phone.
 app.get('/admin/customers', needAdmin, (req, res) => {
   const q = String(req.query.q || '').trim();
@@ -3910,6 +3994,7 @@ app.get('/admin/customers', needAdmin, (req, res) => {
   const totalUsers = db.prepare('SELECT COUNT(*) c FROM users').get().c;
   const onlineNow = db.prepare('SELECT COUNT(*) c FROM users WHERE last_seen >= ?').get(onlineCheck).c;
   const base = `SELECT u.id, u.name, u.email, u.balance, u.last_seen, u.created_at,
+    u.signup_ip, u.signup_city, u.signup_region, u.signup_country, u.signup_geo_at,
     (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id) AS orders_total,
     (SELECT COUNT(*) FROM orders o WHERE o.user_id = u.id AND o.status = 'done') AS orders_done,
     (SELECT COALESCE(SUM(o.price),0) FROM orders o WHERE o.user_id = u.id AND o.refunded = 0) AS spent
@@ -3926,6 +4011,7 @@ app.get('/admin/customers', needAdmin, (req, res) => {
     return `<tr class="cust-row" onclick="location.href='/admin/customers/${u.id}'">
 <td><a class="cust-name-link" href="/admin/customers/${u.id}">${esc(u.name)}</a><span class="cust-id">#${u.id}</span></td>
 <td class="cust-email"><span data-em="${emHex(u.email)}"></span></td>
+<td class="cust-loc">${customerLocationCell(u)}</td>
 <td class="cust-num">Rs ${Number(u.balance).toFixed(2)}</td>
 <td class="cust-num">${u.orders_total}${u.orders_done ? ` <span class="cust-sub">(${u.orders_done} OTP)</span>` : ''}</td>
 <td class="cust-num">Rs ${Number(u.spent).toFixed(2)}</td>
@@ -3946,7 +4032,7 @@ app.get('/admin/customers', needAdmin, (req, res) => {
 
 <section class="card">
 ${users.length ? `<div class="admin-table-wrap"><table class="cust-table">
-<thead><tr><th>Name</th><th>Email</th><th>Wallet</th><th>Numbers bought</th><th>Total spent</th><th>Last seen</th><th>Status</th><th>Joined</th><th></th></tr></thead>
+<thead><tr><th>Name</th><th>Email</th><th>IP / Location</th><th>Wallet</th><th>Numbers bought</th><th>Total spent</th><th>Last seen</th><th>Status</th><th>Joined</th><th></th></tr></thead>
 <tbody>${rowsHtml}</tbody>
 </table></div>` : `<p class="muted">${q ? 'No customer matches this search.' : 'No customers yet.'}</p>`}
 </section>
